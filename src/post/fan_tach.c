@@ -1,6 +1,7 @@
 #include "post/fan_tach.h"
 
 #include <string.h>
+#include <math.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
