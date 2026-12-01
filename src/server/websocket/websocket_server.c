@@ -337,7 +337,12 @@ void websocket_broadcast_predictive_status(const predictive_result_t *result)
     /* These inputs are not physically available/calibrated in the current
      * production board profile. Publish null, never synthetic zero readings. */
     cJSON_AddNullToObject(data, "temperature_rate_c_per_min");
-    cJSON_AddNullToObject(data, "fan_performance_ratio");
+    if (result->fan_performance_ratio >= 0.0f) {
+        cJSON_AddNumberToObject(data, "fan_performance_ratio",
+                                result->fan_performance_ratio);
+    } else {
+        cJSON_AddNullToObject(data, "fan_performance_ratio");
+    }
     cJSON_AddNullToObject(data, "load_percent");
     cJSON_AddBoolToObject(data, "battery_eta_valid",
                           result->battery_eta_valid);
