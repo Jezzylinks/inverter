@@ -126,7 +126,7 @@ bool predictive_monitor_update(predictive_monitor_t *monitor,
                 out.flags |= PREDICTIVE_FLAG_BATTERY_TREND;
                 out.level = PREDICTIVE_LEVEL_WARNING;
                 const float seconds =
-                    (sample->battery_voltage_v - advisory_v) /
+                    (sample->battery_voltage_v - sample->battery_cutoff_v) /
                     (-out.battery_voltage_rate_v_per_min) * 60.0f;
                 if (isfinite(seconds) && seconds >= 0.0f && seconds <= 3600.0f) {
                     out.battery_eta_valid = true;
