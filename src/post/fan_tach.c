@@ -4,6 +4,8 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "nvs.h"
+#include "storage/nvs_manager.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
@@ -13,6 +15,9 @@
  *---------------------------------------------------------*/
 
 #define TAG "fan_tach"
+#define FAN_TACH_PPR_NVS_KEY "fan_tach_ppr"
+#define FAN_TACH_PPR_MIN 1U
+#define FAN_TACH_PPR_MAX 8U
 
 /*----------------------------------------------------------
  * Driver Context
@@ -202,10 +207,32 @@ esp_err_t fan_tach_init(
         (portMUX_TYPE)
             portMUX_INITIALIZER_UNLOCKED;
 
+    if (config->timer_resolution_hz == 0U ||
+        config->pulses_per_revolution == 0U ||
+        config->timeout_us == 0U || FAN_TACH_HISTORY_SIZE < 2U)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
     memcpy(
         &s_ctx.config,
         config,
         sizeof(fan_tach_config_t));
+
+    /* Restore a previously measured PPR. Missing/invalid calibration keeps
+     * the conventional two-pulse-per-revolution default. */
+    nvs_handle_t nvs_handle;
+    if (storage_nvs_open(NVS_NS_SYSTEM, NVS_READONLY, &nvs_handle) == ESP_OK)
+    {
+        uint8_t saved_ppr = 0U;
+        if (nvs_get_u8(nvs_handle, FAN_TACH_PPR_NVS_KEY, &saved_ppr) == ESP_OK &&
+            saved_ppr >= FAN_TACH_PPR_MIN && saved_ppr <= FAN_TACH_PPR_MAX)
+        {
+            s_ctx.config.pulses_per_revolution = saved_ppr;
+            ESP_LOGI(TAG, "Restored calibrated tach PPR=%u", (unsigned)saved_ppr);
+        }
+        storage_nvs_close(nvs_handle);
+    }
 
     ESP_RETURN_ON_ERROR(
         fan_tach_timer_init(),
@@ -361,8 +388,73 @@ uint64_t fan_tach_get_period_us(void)
     return total_period / (count - 1U);
 }
 
+esp_err_t fan_tach_calibrate_ppr(uint32_t reference_rpm,
+                                     uint32_t *calibrated_ppr)
+{
+    if (reference_rpm < 200U || reference_rpm > 30000U ||
+        s_ctx.state != FAN_TACH_STATE_RUNNING || !fan_tach_is_ready() ||
+        !fan_tach_is_alive())
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const uint64_t period_ticks = fan_tach_get_period_us();
+    if (period_ticks == 0U)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const double pulse_hz = (double)s_ctx.config.timer_resolution_hz /
+                            (double)period_ticks;
+    const double calculated = (pulse_hz * 60.0) / (double)reference_rpm;
+    const uint32_t rounded_ppr = (uint32_t)(calculated + 0.5);
+    if (rounded_ppr < FAN_TACH_PPR_MIN || rounded_ppr > FAN_TACH_PPR_MAX ||
+        fabs(calculated - (double)rounded_ppr) > 0.20 * (double)rounded_ppr)
+    {
+        ESP_LOGW(TAG, "PPR calibration rejected: calculated=%.3f reference_rpm=%lu",
+                 calculated, (unsigned long)reference_rpm);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t nvs_handle;
+    esp_err_t err = storage_nvs_open(NVS_NS_SYSTEM, NVS_READWRITE, &nvs_handle);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+
+    err = nvs_set_u8(nvs_handle, FAN_TACH_PPR_NVS_KEY, (uint8_t)rounded_ppr);
+    if (err == ESP_OK)
+    {
+        err = storage_nvs_commit_close(nvs_handle);
+    }
+    else
+    {
+        storage_nvs_close(nvs_handle);
+    }
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+
+    s_ctx.config.pulses_per_revolution = rounded_ppr;
+    if (calibrated_ppr != NULL)
+    {
+        *calibrated_ppr = rounded_ppr;
+    }
+    ESP_LOGI(TAG, "Tachometer calibrated: PPR=%lu using reference=%lu RPM",
+             (unsigned long)rounded_ppr, (unsigned long)reference_rpm);
+    return ESP_OK;
+}
+
 uint32_t fan_tach_get_rpm(void)
 {
+    /* Do not report the last cached RPM after pulses have stopped. */
+    if (!fan_tach_is_alive())
+    {
+        return 0U;
+    }
+
     uint64_t period;
 
     period = fan_tach_get_period_us();
