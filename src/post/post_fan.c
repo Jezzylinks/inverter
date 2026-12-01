@@ -1,6 +1,7 @@
 #include "post/post_fan.h"
 #include <string.h>
 #include "post/fan_controller.h"
+#include "driver/ledc.h"
 #include "post/fan_tach.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -19,6 +20,19 @@
  *---------------------------------------------------------*/
 
 static post_fan_status_t s_status;
+
+static const fan_controller_config_t s_fan_cfg =
+    {
+        .fan_gpio = GPIO_FAN,
+        /* LEDC ownership audit: LED=timer0/ch1-2, LCD=timer1/ch3,
+         * buzzer=timer2/ch0. Fan exclusively owns timer3/channel4. */
+        .timer = LEDC_TIMER_3,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_4,
+        .duty_resolution = FAN_PWM_RESOLUTION,
+        .pwm_frequency = FAN_PWM_FREQUENCY_HZ,
+        .active_high = true,
+    };
 
 static const fan_tach_config_t s_tach_cfg =
     {
@@ -78,14 +92,21 @@ esp_err_t post_fan_init(void)
     post_fan_reset_status();
 
     ESP_RETURN_ON_ERROR(
-        fan_tach_init(&s_tach_cfg),
+        fan_controller_init(&s_fan_cfg),
         TAG,
-        "Failed to initialize fan tach");
+        "Failed to initialize fan PWM controller");
+
+    esp_err_t tach_err = fan_tach_init(&s_tach_cfg);
+    if (tach_err != ESP_OK)
+    {
+        (void)fan_controller_deinit();
+        return tach_err;
+    }
 
     ESP_RETURN_ON_ERROR(
         fan_tach_start(),
         TAG,
-        "Failed to start fan tach");
+        "Failed to initialize fan tach");
 
     ESP_LOGI(TAG,
              "Fan POST initialized");
@@ -105,15 +126,10 @@ esp_err_t post_fan_stop(void)
                  "Failed to stop fan");
     }
 
-    err = fan_tach_stop();
-
-    if (err != ESP_OK)
-    {
-        ESP_LOGW(TAG,
-                 "Failed to stop tachometer");
-    }
-
-    return ESP_OK;
+    /* Keep the tachometer capture running after POST. The fan may be
+     * switched on later by the normal fan-control path; predictive monitoring
+     * consumes live pulses and rejects stale/zero-speed readings itself. */
+    return err;
 }
 
 /*----------------------------------------------------------
