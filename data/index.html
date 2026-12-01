@@ -241,6 +241,19 @@
           </div>
 
           <div class="col-side">
+            <section class="card panel" aria-labelledby="predictiveTitle">
+              <div class="panel-head">
+                <div><h2 id="predictiveTitle">Predictive Monitoring</h2><p class="sub">Early warnings from validated live telemetry</p></div>
+                <span class="pill" data-k="predictive.level" data-predictive-tone>Waiting for telemetry</span>
+              </div>
+              <p class="sub" data-k="predictive.detail">Predictive analysis starts after valid ADC samples are available.</p>
+              <dl class="kv">
+                <div><dt>Battery voltage trend</dt><dd data-k="predictive.rate">—</dd></div>
+                <div><dt>Estimated time to cutoff</dt><dd data-k="predictive.eta">—</dd></div>
+              </dl>
+              <p class="note">Advisory only. Existing hardware protection and shutdown logic remain authoritative.</p>
+            </section>
+
             <section class="card panel notif" aria-labelledby="ntTitle">
               <div class="panel-head">
                 <h2 id="ntTitle"><svg class="ico"><use href="#i-bell"/></svg>Notifications</h2>
