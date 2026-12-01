@@ -33,6 +33,7 @@
 #include "lcd/lcd_startup_config.h"
 #include "ota/ota_service.h"
 #include "post/post_manager.h"
+#include "predictive/predictive_runtime.h"
 #include "security/change_pin_flow.h"
 #include "security/security.h"
 #include "system/task_watchdog.h"
@@ -607,6 +608,22 @@ void app_main(void)
     startup_supervisor_finish(startup_healthy,
                               startup_healthy ? "startup passed; output may be enabled by normal control logic" : "fault latched; output remains inhibited; recovery services continue");
     sys_state.system_ready = startup_healthy;
+
+    /* Predictive monitoring is an advisory observer only. Start it once the
+     * existing ADC and LCD readiness gates have completed, even if POST has
+     * latched a hardware fault, so diagnostics remain available. It never
+     * writes inverter state or calls protection/output-control functions. */
+    if (adc_ready && lcd_ready && startup_required_tasks_ready)
+    {
+        const esp_err_t predictive_err = predictive_runtime_start();
+        if (predictive_err != ESP_OK)
+        {
+            ESP_LOGW(APP_TAG,
+                     "Predictive monitoring unavailable: %s",
+                     esp_err_to_name(predictive_err));
+        }
+    }
+
 
     /* Owner decision: a new OTA image is kept once it has reached runtime,
      * independent of the POST result. POST/ADC/fan failures describe the
