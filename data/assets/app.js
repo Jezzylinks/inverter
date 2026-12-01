@@ -639,11 +639,14 @@
     const details = [];
     if (flags & 1) details.push('Battery voltage is declining toward the configured cutoff.');
     if (flags & 2) details.push('Fan speed is below its calibrated reference.');
+    if (isNum(p.fan_performance_ratio) && Number(p.fan_performance_ratio) >= 0) {
+      details.push(`Fan performance: ${(Number(p.fan_performance_ratio) * 100).toFixed(0)}% of the calibrated full-duty RPM reference.`);
+    }
     if (flags & 4) details.push('Load is approaching the configured advisory limit.');
     if (flags & 8) details.push('Temperature is rising toward its advisory threshold.');
     if (flags & 16) details.push('ADC telemetry is invalid or stale; predictions are suspended.');
     put('predictive.detail', details.length ? details.join(' ') :
-      'No developing battery trend detected. Other predictors remain inactive until their sensor data and references are validated.');
+      'No developing battery trend detected. Fan performance is shown when the fan is commanded on at full duty; other predictors remain inactive until their sensor data and references are validated.');
     put('predictive.rate', isNum(p.battery_voltage_rate_v_per_min)
       ? `${Number(p.battery_voltage_rate_v_per_min).toFixed(3)} V/min` : '—');
     if (p.battery_eta_valid && isNum(p.battery_eta_seconds)) {
