@@ -33,7 +33,7 @@
     socket: null, socketRetry: 0, socketTimer: null, socketHeartbeatTimer: null,
     lastSocketPongAt: 0, socketOk: false,
     apiOk: false, authNeeded: false,
-    status: null, wifi: null, inverter: {}, battery: {}, solar: {}, load: {}, system: {}, services: null, ota: null,
+    status: null, wifi: null, inverter: {}, battery: {}, solar: {}, load: {}, system: {}, services: null, ota: null, predictive: null,
     faults: { events: [], diagnostics: null, available: false },
     uptimeAt: 0, uptimeBase: 0,
     lastTelemetryAt: 0,
@@ -624,6 +624,56 @@
   }
   async function loadAll() { await loadStatus(); await Promise.all([loadDevice(), loadSystem(), loadServices(), loadOta(), loadFaults()]); renderLive(); }
 
+  function renderPredictive() {
+    const p = state.predictive;
+    if (!p) {
+      put('predictive.level', 'Waiting for telemetry');
+      put('predictive.detail', 'Predictive analysis starts after valid ADC samples are available.');
+      put('predictive.rate', '—');
+      put('predictive.eta', '—');
+      return;
+    }
+    const level = String(p.level || 'normal').toUpperCase();
+    put('predictive.level', level);
+    const flags = Number(p.flags || 0);
+    const details = [];
+    if (flags & 1) details.push('Battery voltage is declining toward the configured cutoff.');
+    if (flags & 2) details.push('Fan speed is below its calibrated reference.');
+    if (flags & 4) details.push('Load is approaching the configured advisory limit.');
+    if (flags & 8) details.push('Temperature is rising toward its advisory threshold.');
+    if (flags & 16) details.push('ADC telemetry is invalid or stale; predictions are suspended.');
+    put('predictive.detail', details.length ? details.join(' ') :
+      'No developing battery trend detected. Other predictors remain inactive until their sensor data and references are validated.');
+    put('predictive.rate', isNum(p.battery_voltage_rate_v_per_min)
+      ? `${Number(p.battery_voltage_rate_v_per_min).toFixed(3)} V/min` : '—');
+    if (p.battery_eta_valid && isNum(p.battery_eta_seconds)) {
+      const seconds = Math.max(0, Math.floor(Number(p.battery_eta_seconds)));
+      put('predictive.eta', seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`);
+    } else put('predictive.eta', 'Not reliable');
+    $('[data-predictive-tone]').forEach((n) => {
+      n.dataset.tone = level === 'CRITICAL' ? 'bad' :
+        level === 'WARNING' ? 'warn' : level === 'NOTICE' ? 'warn' : 'good';
+    });
+  }
+  function onPredictiveSocket(d) {
+    const previous = state.predictive;
+    state.predictive = d || null;
+    renderPredictive();
+    if (!d) return;
+    const flags = Number(d.flags || 0);
+    const oldFlags = previous ? Number(previous.flags || 0) : 0;
+    if (flags !== oldFlags) {
+      if (flags !== 0) {
+        const desc = (flags & 1) ? 'Battery voltage trend indicates approaching undervoltage advisory.' :
+          (flags & 16) ? 'ADC telemetry is stale or invalid; predictive analysis is paused.' :
+          'A developing operating-condition trend has been detected.';
+        addLive(d.level === 'critical' ? 'bad' : 'warn', 'Predictive advisory', desc);
+      } else if (oldFlags !== 0) {
+        addLive('ok', 'Predictive advisory cleared', 'The monitored trend is no longer present.');
+      }
+    }
+  }
+
   /* ------------------------------ WebSocket ------------------------------ */
   const WS_HEARTBEAT_MS = 20000;
   const WS_PONG_TIMEOUT_MS = 50000;
@@ -674,6 +724,7 @@
       } else if (m.type === 'status') {
         state.status = { ...(state.status || {}), ...m }; renderWifi(); renderInverter(); trackTransitions(); renderLive();
       } else if (m.type === 'device') { onDeviceSocket(m.data || {}); }
+      else if (m.type === 'predictive') { onPredictiveSocket(m.data || {}); }
       else if (m.type === 'ota') { state.ota = { ...(state.ota || {}), ...(m.data || {}), in_progress: ['preparing', 'downloading', 'verifying'].includes((m.data || {}).state) }; renderOta(); }
       else if (m.type === 'error' && m.error !== 'authentication_required') { logActivity(m.error || 'Live update error', 'bad'); }
     });
