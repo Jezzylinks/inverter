@@ -328,13 +328,17 @@ void websocket_broadcast_predictive_status(const predictive_result_t *result)
     cJSON_AddStringToObject(data, "level", level);
     cJSON_AddNumberToObject(data, "flags", (double)result->flags);
     cJSON_AddNumberToObject(data, "valid_samples", result->valid_samples);
-    cJSON_AddNumberToObject(data, "battery_voltage_rate_v_per_min",
-                            result->battery_voltage_rate_v_per_min);
-    cJSON_AddNumberToObject(data, "temperature_rate_c_per_min",
-                            result->temperature_rate_c_per_min);
-    cJSON_AddNumberToObject(data, "fan_performance_ratio",
-                            result->fan_performance_ratio);
-    cJSON_AddNumberToObject(data, "load_percent", result->load_percent);
+    if ((result->flags & PREDICTIVE_FLAG_ADC_INVALID) == 0U) {
+        cJSON_AddNumberToObject(data, "battery_voltage_rate_v_per_min",
+                                result->battery_voltage_rate_v_per_min);
+    } else {
+        cJSON_AddNullToObject(data, "battery_voltage_rate_v_per_min");
+    }
+    /* These inputs are not physically available/calibrated in the current
+     * production board profile. Publish null, never synthetic zero readings. */
+    cJSON_AddNullToObject(data, "temperature_rate_c_per_min");
+    cJSON_AddNullToObject(data, "fan_performance_ratio");
+    cJSON_AddNullToObject(data, "load_percent");
     cJSON_AddBoolToObject(data, "battery_eta_valid",
                           result->battery_eta_valid);
     if (result->battery_eta_valid) {
