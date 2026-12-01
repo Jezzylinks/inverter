@@ -103,10 +103,13 @@ esp_err_t post_fan_init(void)
         return tach_err;
     }
 
-    ESP_RETURN_ON_ERROR(
-        fan_tach_start(),
-        TAG,
-        "Failed to initialize fan tach");
+    esp_err_t tach_start_err = fan_tach_start();
+    if (tach_start_err != ESP_OK)
+    {
+        (void)fan_tach_deinit();
+        (void)fan_controller_deinit();
+        return tach_start_err;
+    }
 
     ESP_LOGI(TAG,
              "Fan POST initialized");
