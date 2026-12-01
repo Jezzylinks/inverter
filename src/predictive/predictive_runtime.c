@@ -10,6 +10,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "predictive/predictive_monitor.h"
+#include "post/fan_controller.h"
+#include "post/fan_tach.h"
+#include "post/post_fan.h"
 #include "server/websocket/websocket_server.h"
 #include "system/task_watchdog.h"
 #include "telemetry/telemetry_health.h"
@@ -87,6 +90,19 @@ static void predictive_task(void *arg)
             sample.battery_cutoff_v = NAN;
         }
 
+        /* Fan telemetry is read-only. The POST RPM is the measured full-duty
+         * reference for this physical fan; do not extrapolate a curve at lower
+         * PWM values. A stopped fan or missing tach pulses is reported as 0 RPM
+         * only while the controller explicitly says the fan is commanded ON. */
+        if (fan_controller_is_running()) {
+            const uint8_t fan_pwm = fan_controller_get_speed();
+            if (fan_pwm >= 95U && post_fan_get_rpm() > 0U) {
+                sample.fan_pwm_percent = (float)fan_pwm;
+                sample.fan_rpm = (float)fan_tach_get_rpm();
+                sample.fan_expected_rpm = (float)post_fan_get_rpm();
+            }
+        }
+
         if (predictive_monitor_update(&s_monitor, &sample, &result)) {
             const uint32_t now_ms32 = (uint32_t)now_ms;
             const bool changed = result.flags != last_flags ||
@@ -133,6 +149,6 @@ esp_err_t predictive_runtime_start(void)
     }
 
     ESP_LOGI(TAG,
-             "Advisory monitoring started (battery trend enabled; unsupported load/temp/fan predictors remain disabled)");
+             "Advisory monitoring started (battery trend enabled; fan predictor enabled at calibrated full-duty reference when fan is commanded on; load/temp predictors await sensors)");
     return ESP_OK;
 }
