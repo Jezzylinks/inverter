@@ -190,6 +190,14 @@ extern "C"
     uint32_t fan_tach_get_ppr(void);
 
     /**
+     * Calibrate pulses-per-revolution against an independent optical/contact
+     * tachometer. Run the fan at a steady speed, then pass the externally
+     * measured RPM. The accepted integer PPR (1..8) is persisted in NVS.
+     */
+    esp_err_t fan_tach_calibrate_ppr(uint32_t reference_rpm,
+                                     uint32_t *calibrated_ppr);
+
+    /**
      * @brief Returns the number of captured
      * timestamps currently stored.
      *
