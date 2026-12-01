@@ -98,6 +98,7 @@ bool predictive_monitor_update(predictive_monitor_t *monitor,
     out.level = PREDICTIVE_LEVEL_NORMAL;
     out.valid_samples = monitor->count;
     out.load_percent = sample->load_percent;
+    out.fan_performance_ratio = -1.0f; /* unavailable until a valid fan reference exists */
 
     if (!sample->adc_valid || !valid_positive(sample->battery_voltage_v)) {
         out.flags |= PREDICTIVE_FLAG_ADC_INVALID;
