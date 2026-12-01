@@ -14,6 +14,7 @@ extern "C"
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include "wifi/wifi_events.h"
+#include "predictive/predictive_monitor.h"
 
     /**
      * @brief Initialize WebSocket server subsystem
@@ -52,6 +53,9 @@ extern "C"
 
     /** Broadcast the current inverter/battery/solar/load data to subscribers. */
     void websocket_broadcast_device_status(void);
+
+    /** Broadcast advisory predictive-monitor state to authenticated subscribers. */
+    void websocket_broadcast_predictive_status(const predictive_result_t *result);
 
     /** Broadcast OTA state/progress to authenticated subscribers. */
     void websocket_broadcast_ota_status(const char *state, int progress_percent,
