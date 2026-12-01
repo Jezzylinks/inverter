@@ -303,6 +303,50 @@ void websocket_broadcast_device_status(void)
     websocket_broadcast_json(root, true);
 }
 
+
+void websocket_broadcast_predictive_status(const predictive_result_t *result)
+{
+    if (result == NULL) {
+        return;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *data = cJSON_CreateObject();
+    if (root == NULL || data == NULL) {
+        cJSON_Delete(root);
+        cJSON_Delete(data);
+        return;
+    }
+
+    const char *level =
+        result->level == PREDICTIVE_LEVEL_CRITICAL ? "critical" :
+        result->level == PREDICTIVE_LEVEL_WARNING ? "warning" :
+        result->level == PREDICTIVE_LEVEL_NOTICE ? "notice" : "normal";
+
+    cJSON_AddStringToObject(root, "type", "predictive");
+    cJSON_AddStringToObject(root, "event", "status");
+    cJSON_AddStringToObject(data, "level", level);
+    cJSON_AddNumberToObject(data, "flags", (double)result->flags);
+    cJSON_AddNumberToObject(data, "valid_samples", result->valid_samples);
+    cJSON_AddNumberToObject(data, "battery_voltage_rate_v_per_min",
+                            result->battery_voltage_rate_v_per_min);
+    cJSON_AddNumberToObject(data, "temperature_rate_c_per_min",
+                            result->temperature_rate_c_per_min);
+    cJSON_AddNumberToObject(data, "fan_performance_ratio",
+                            result->fan_performance_ratio);
+    cJSON_AddNumberToObject(data, "load_percent", result->load_percent);
+    cJSON_AddBoolToObject(data, "battery_eta_valid",
+                          result->battery_eta_valid);
+    if (result->battery_eta_valid) {
+        cJSON_AddNumberToObject(data, "battery_eta_seconds",
+                                result->battery_eta_seconds);
+    } else {
+        cJSON_AddNullToObject(data, "battery_eta_seconds");
+    }
+    cJSON_AddItemToObject(root, "data", data);
+    websocket_broadcast_json(root, true);
+}
+
 void websocket_broadcast_ota_status(const char *state, int progress_percent,
                                     const char *available_version,
                                     const char *error_detail)
