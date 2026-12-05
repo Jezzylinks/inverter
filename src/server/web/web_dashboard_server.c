@@ -90,7 +90,7 @@ static const httpd_uri_t s_css_uri = {
 
 static esp_err_t probe_handler(httpd_req_t *req)
 {
-    const char *uri = req->uri != NULL ? req->uri : "";
+    const char *uri = req->uri;
     dashboard_security_headers(req, false);
     if (strcmp(uri, "/generate_204") == 0) {
         httpd_resp_set_status(req, "204 No Content");
