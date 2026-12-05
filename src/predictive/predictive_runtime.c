@@ -1,7 +1,6 @@
 #include "predictive/predictive_runtime.h"
 
 #include <math.h>
-#include <string.h>
 
 #include "adc/adc_manager.h"
 #include "app/app_runtime.h"
@@ -27,6 +26,15 @@ static const char *TAG = "PREDICTIVE";
 static TaskHandle_t s_task_handle;
 static predictive_monitor_t s_monitor;
 
+/*
+ * The predictive task is the sole owner of these work buffers. Keeping the
+ * relatively large ADC snapshot and per-cycle sample/result out of the task
+ * stack avoids transient stack pressure in the telemetry and WebSocket paths.
+ */
+static adc_manager_snapshot_t s_adc_snapshot;
+static predictive_sample_t s_sample;
+static predictive_result_t s_result;
+
 static void predictive_task(void *arg)
 {
     (void)arg;
@@ -44,50 +52,61 @@ static void predictive_task(void *arg)
     predictive_level_t last_level = (predictive_level_t)UINT32_MAX;
 
     for (;;) {
-        system_state_t state = {0};
-        adc_manager_snapshot_t adc = {0};
-        predictive_sample_t sample = {0};
-        predictive_result_t result = {0};
-        const uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000ULL);
-        sample.timestamp_ms = now_ms;
-        sample.load_percent = -1.0f;
-        sample.fan_pwm_percent = -1.0f;
-        sample.fan_rpm = -1.0f;
-        sample.fan_expected_rpm = -1.0f;
-        sample.temperature_c = NAN;
-        sample.temperature_warning_c = NAN;
+        /*
+         * Copy only the three system-state values used by prediction.
+         * system_state_t contains large nested battery, security and display
+         * structures; copying the entire object into this task's stack caused
+         * avoidable stack exhaustion. Read the selected fields under the same
+         * mutex so they remain a coherent snapshot.
+         */
+        bool state_snapshot_valid = false;
+        bool state_adc_data_valid = false;
+        float state_profile_cutoff_v = NAN;
+        float state_battery_cutoff_v = NAN;
 
-        bool state_copied = false;
         if (sys_state_mutex != NULL &&
             xSemaphoreTake(sys_state_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            memcpy(&state, &sys_state, sizeof(state));
+            state_adc_data_valid = sys_state.adc_data_valid;
+            state_profile_cutoff_v =
+                sys_state.battery_profile.cutoff_voltage_v;
+            state_battery_cutoff_v = sys_state.battery_cutoff;
+            state_snapshot_valid = true;
             xSemaphoreGive(sys_state_mutex);
-            state_copied = true;
         }
 
+        const uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000ULL);
+        s_sample.timestamp_ms = now_ms;
+        s_sample.load_percent = -1.0f;
+        s_sample.fan_pwm_percent = -1.0f;
+        s_sample.fan_rpm = -1.0f;
+        s_sample.fan_expected_rpm = -1.0f;
+        s_sample.temperature_c = NAN;
+        s_sample.temperature_warning_c = NAN;
+
         const bool adc_snapshot_ok =
-            adc_manager_get_snapshot(&adc) == ESP_OK &&
-            adc.fresh &&
-            adc.channel[ADC_MANAGER_CHANNEL_BATTERY_VOLTAGE].fresh;
+            adc_manager_get_snapshot(&s_adc_snapshot) == ESP_OK &&
+            s_adc_snapshot.fresh &&
+            s_adc_snapshot.channel[ADC_MANAGER_CHANNEL_BATTERY_VOLTAGE].fresh;
         const bool telemetry_ok =
             telemetry_health_channel_valid(
                 TELEMETRY_CHANNEL_BATTERY_VOLTAGE,
                 (uint32_t)now_ms, PREDICTIVE_MAX_ADC_AGE_MS);
 
-        if (state_copied && adc_snapshot_ok && telemetry_ok &&
-            state.adc_data_valid &&
-            isfinite(adc.battery_voltage) && adc.battery_voltage > 0.0f) {
-            sample.adc_valid = true;
-            sample.battery_voltage_v = adc.battery_voltage;
-            sample.battery_cutoff_v = state.battery_profile.cutoff_voltage_v;
-            if (!isfinite(sample.battery_cutoff_v) ||
-                sample.battery_cutoff_v <= 0.0f) {
-                sample.battery_cutoff_v = state.battery_cutoff;
+        if (state_snapshot_valid && adc_snapshot_ok && telemetry_ok &&
+            state_adc_data_valid &&
+            isfinite(s_adc_snapshot.battery_voltage) &&
+            s_adc_snapshot.battery_voltage > 0.0f) {
+            s_sample.adc_valid = true;
+            s_sample.battery_voltage_v = s_adc_snapshot.battery_voltage;
+            s_sample.battery_cutoff_v = state_profile_cutoff_v;
+            if (!isfinite(s_sample.battery_cutoff_v) ||
+                s_sample.battery_cutoff_v <= 0.0f) {
+                s_sample.battery_cutoff_v = state_battery_cutoff_v;
             }
         } else {
-            sample.adc_valid = false;
-            sample.battery_voltage_v = NAN;
-            sample.battery_cutoff_v = NAN;
+            s_sample.adc_valid = false;
+            s_sample.battery_voltage_v = NAN;
+            s_sample.battery_cutoff_v = NAN;
         }
 
         /* Fan telemetry is read-only. The POST RPM is the measured full-duty
@@ -97,31 +116,31 @@ static void predictive_task(void *arg)
         if (fan_controller_is_running()) {
             const uint8_t fan_pwm = fan_controller_get_speed();
             if (fan_pwm >= 95U && post_fan_get_rpm() > 0U) {
-                sample.fan_pwm_percent = (float)fan_pwm;
-                sample.fan_rpm = (float)fan_tach_get_rpm();
-                sample.fan_expected_rpm = (float)post_fan_get_rpm();
+                s_sample.fan_pwm_percent = (float)fan_pwm;
+                s_sample.fan_rpm = (float)fan_tach_get_rpm();
+                s_sample.fan_expected_rpm = (float)post_fan_get_rpm();
             }
         }
 
-        if (predictive_monitor_update(&s_monitor, &sample, &result)) {
+        if (predictive_monitor_update(&s_monitor, &s_sample, &s_result)) {
             const uint32_t now_ms32 = (uint32_t)now_ms;
-            const bool changed = result.flags != last_flags ||
-                                 result.level != last_level;
+            const bool changed = s_result.flags != last_flags ||
+                                 s_result.level != last_level;
             if (changed ||
                 (uint32_t)(now_ms32 - last_publish_ms) >=
                     PREDICTIVE_PUBLISH_INTERVAL_MS) {
-                websocket_broadcast_predictive_status(&result);
-                last_flags = result.flags;
-                last_level = result.level;
+                websocket_broadcast_predictive_status(&s_result);
+                last_flags = s_result.flags;
+                last_level = s_result.level;
                 last_publish_ms = now_ms32;
-                if (result.flags != 0U) {
+                if (s_result.flags != 0U) {
                     ESP_LOGW(TAG,
                              "Advisory level=%u flags=0x%08lx battery_rate=%.3f V/min eta_valid=%d eta_s=%lu",
-                             (unsigned)result.level,
-                             (unsigned long)result.flags,
-                             (double)result.battery_voltage_rate_v_per_min,
-                             result.battery_eta_valid,
-                             (unsigned long)result.battery_eta_seconds);
+                             (unsigned)s_result.level,
+                             (unsigned long)s_result.flags,
+                             (double)s_result.battery_voltage_rate_v_per_min,
+                             s_result.battery_eta_valid,
+                             (unsigned long)s_result.battery_eta_seconds);
                 } else if (changed) {
                     ESP_LOGI(TAG, "Predictive advisory cleared");
                 }
@@ -149,6 +168,7 @@ esp_err_t predictive_runtime_start(void)
     }
 
     ESP_LOGI(TAG,
-             "Advisory monitoring started (battery trend enabled; fan predictor enabled at calibrated full-duty reference when fan is commanded on; load/temp predictors await sensors)");
+             "Advisory monitoring started (stack=%u bytes; task-owned work buffers are static; battery trend enabled; fan predictor enabled at calibrated full-duty reference when fan is commanded on; load/temp predictors await sensors)",
+             (unsigned)PREDICTIVE_TASK_STACK_BYTES);
     return ESP_OK;
 }
