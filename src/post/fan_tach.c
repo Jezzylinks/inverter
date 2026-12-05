@@ -16,7 +16,8 @@
  *---------------------------------------------------------*/
 
 #define TAG "fan_tach"
-#define FAN_TACH_PPR_NVS_KEY "fan_tach_ppr"
+#define FAN_TACH_NVS_NAMESPACE "fan_tach"
+#define FAN_TACH_PPR_NVS_KEY "ppr"
 #define FAN_TACH_PPR_MIN 1U
 #define FAN_TACH_PPR_MAX 8U
 
@@ -223,7 +224,7 @@ esp_err_t fan_tach_init(
     /* Restore a previously measured PPR. Missing/invalid calibration keeps
      * the conventional two-pulse-per-revolution default. */
     nvs_handle_t nvs_handle;
-    if (storage_nvs_open(NVS_NS_SYSTEM, NVS_READONLY, &nvs_handle) == ESP_OK)
+    if (storage_nvs_open(FAN_TACH_NVS_NAMESPACE, NVS_READONLY, &nvs_handle) == ESP_OK)
     {
         uint8_t saved_ppr = 0U;
         if (nvs_get_u8(nvs_handle, FAN_TACH_PPR_NVS_KEY, &saved_ppr) == ESP_OK &&
@@ -418,7 +419,7 @@ esp_err_t fan_tach_calibrate_ppr(uint32_t reference_rpm,
     }
 
     nvs_handle_t nvs_handle;
-    esp_err_t err = storage_nvs_open(NVS_NS_SYSTEM, NVS_READWRITE, &nvs_handle);
+    esp_err_t err = storage_nvs_open(FAN_TACH_NVS_NAMESPACE, NVS_READWRITE, &nvs_handle);
     if (err != ESP_OK)
     {
         return err;
