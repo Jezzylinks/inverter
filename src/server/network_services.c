@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #include "server/json/json_api_server.h"
 #include "server/mdns/mdns_service.h"
@@ -217,17 +218,34 @@ static void network_services_sync_task(void *arg)
     }
     services_unlock();
 
-    if (rerun && xTaskCreatePinnedToCore(network_services_sync_task,
-                                         "net_services_sync",
-                                         NETWORK_SYNC_TASK_STACK_SIZE,
-                                         NULL, 4U, NULL, APP_CORE_SYSTEM) != pdPASS) {
-        services_lock();
-        s_sync_scheduled = false;
-        services_unlock();
-        ESP_LOGW(NETWORK_SERVICES_TAG,
-                 "Unable to schedule follow-up network-service sync");
+    if (rerun) {
+        const BaseType_t create_result =
+            xTaskCreatePinnedToCore(network_services_sync_task,
+                                    "net_services_sync",
+                                    NETWORK_SYNC_TASK_STACK_SIZE,
+                                    NULL, 4U, NULL, APP_CORE_SYSTEM);
+        if (create_result != pdPASS) {
+            services_lock();
+            s_sync_scheduled = false;
+            services_unlock();
+            network_services_log_sync_create_failure("follow-up", create_result);
+        }
     }
     vTaskDelete(NULL);
+}
+
+static void network_services_log_sync_create_failure(const char *reason,
+                                                       BaseType_t result)
+{
+    ESP_LOGW(NETWORK_SERVICES_TAG,
+             "Sync task create failed (%s): result=%ld tasks=%u heap8=%u largest8=%u internal=%u largest_internal=%u stack=%u",
+             reason != NULL ? reason : "unknown", (long)result,
+             (unsigned)uxTaskGetNumberOfTasks(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)NETWORK_SYNC_TASK_STACK_SIZE);
 }
 
 static void network_wifi_status_callback(const wifi_status_t *status)
@@ -264,13 +282,18 @@ static void network_wifi_status_callback(const wifi_status_t *status)
         schedule = true;
     }
     services_unlock();
-    if (schedule && xTaskCreatePinnedToCore(network_services_sync_task,
-                                "net_services_sync", NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
-                                NULL, APP_CORE_SYSTEM) != pdPASS) {
-        services_lock();
-        s_sync_scheduled = false;
-        services_unlock();
-        ESP_LOGW(NETWORK_SERVICES_TAG, "Unable to schedule network-service sync");
+    if (schedule) {
+        const BaseType_t create_result =
+            xTaskCreatePinnedToCore(network_services_sync_task,
+                                    "net_services_sync",
+                                    NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
+                                    NULL, APP_CORE_SYSTEM);
+        if (create_result != pdPASS) {
+            services_lock();
+            s_sync_scheduled = false;
+            services_unlock();
+            network_services_log_sync_create_failure("status-event", create_result);
+        }
     }
 }
 
@@ -855,14 +878,18 @@ void network_services_resume_after_ota(void)
         schedule = true;
     }
     services_unlock();
-    if (schedule && xTaskCreatePinnedToCore(network_services_sync_task,
-                                            "net_services_sync",
-                                            NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
-                                            NULL, APP_CORE_SYSTEM) != pdPASS) {
-        services_lock();
-        s_sync_scheduled = false;
-        services_unlock();
-        ESP_LOGW(NETWORK_SERVICES_TAG, "Unable to schedule network-service resume");
+    if (schedule) {
+        const BaseType_t create_result =
+            xTaskCreatePinnedToCore(network_services_sync_task,
+                                    "net_services_sync",
+                                    NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
+                                    NULL, APP_CORE_SYSTEM);
+        if (create_result != pdPASS) {
+            services_lock();
+            s_sync_scheduled = false;
+            services_unlock();
+            network_services_log_sync_create_failure("resume", create_result);
+        }
     }
 }
 
