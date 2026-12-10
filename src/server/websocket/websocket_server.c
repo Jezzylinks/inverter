@@ -41,6 +41,7 @@ typedef struct
     bool active;
     bool authenticated;
     bool subscribed;
+    bool tx_pending;
 } ws_client_t;
 
 static ws_client_t s_clients[WS_MAX_CLIENTS];
@@ -74,6 +75,7 @@ static int ws_alloc_client(httpd_handle_t server, int fd)
             s_clients[i].active = true;
             s_clients[i].authenticated = !sys_state.security.enabled;
             s_clients[i].subscribed = false;
+            s_clients[i].tx_pending = false;
             return i;
         }
     }
@@ -91,6 +93,7 @@ static void ws_remove_client(httpd_handle_t server, int fd)
         s_clients[idx].fd = -1;
         s_clients[idx].authenticated = false;
         s_clients[idx].subscribed = false;
+        s_clients[idx].tx_pending = false;
     }
 }
 
@@ -154,14 +157,64 @@ static cJSON *status_json_create(const wifi_status_t *status)
     return root;
 }
 
+typedef struct {
+    httpd_handle_t server;
+    int fd;
+    size_t payload_len;
+    char payload[];
+} ws_send_work_t;
+
+/* httpd_ws_send_frame_async() performs the socket write synchronously. It must
+ * run in the HTTPD task, not in Wi-Fi/event/telemetry callback context. Queue a
+ * private payload copy so the caller can release its JSON immediately. */
+static void ws_send_work(void *arg)
+{
+    ws_send_work_t *work = (ws_send_work_t *)arg;
+    if (work == NULL) {
+        return;
+    }
+
+    httpd_ws_frame_t frame = {
+        .final = true,
+        .fragmented = false,
+        .type = HTTPD_WS_TYPE_TEXT,
+        .payload = (uint8_t *)work->payload,
+        .len = work->payload_len,
+    };
+    const esp_err_t err =
+        httpd_ws_send_frame_async(work->server, work->fd, &frame);
+
+    if (s_mutex != NULL) {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const int idx = ws_find_client(work->server, work->fd);
+        if (idx >= 0) {
+            s_clients[idx].tx_pending = false;
+            /* A failed send can be temporary socket backpressure (EAGAIN).
+             * Keep a still-registered session; the next update can retry. */
+            if (err != ESP_OK &&
+                httpd_ws_get_fd_info(work->server, work->fd) ==
+                    HTTPD_WS_CLIENT_INVALID) {
+                ws_remove_client(work->server, work->fd);
+            }
+        }
+        xSemaphoreGive(s_mutex);
+    }
+
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Queued WS send failed for fd %d: %s",
+                 work->fd, esp_err_to_name(err));
+    }
+    free(work);
+}
+
 static void websocket_broadcast_json(cJSON *root, bool require_subscription)
 {
     typedef struct {
         httpd_handle_t server;
         int fd;
-    } ws_failed_client_t;
-    ws_failed_client_t failed[WS_MAX_CLIENTS] = {0};
-    size_t failed_count = 0U;
+    } ws_target_t;
+    ws_target_t targets[WS_MAX_CLIENTS] = {0};
+    size_t target_count = 0U;
 
     if (!s_initialized || root == NULL) {
         cJSON_Delete(root);
@@ -172,44 +225,63 @@ static void websocket_broadcast_json(cJSON *root, bool require_subscription)
     if (json_str == NULL) {
         return;
     }
+    const size_t json_len = strlen(json_str);
 
+    /* Reserve at most one queued frame per client. This coalesces telemetry
+     * while a slow client is backpressured instead of filling HTTPD's work
+     * queue with obsolete status snapshots. */
     if (s_mutex != NULL) {
         xSemaphoreTake(s_mutex, portMAX_DELAY);
     }
     for (int i = 0; i < WS_MAX_CLIENTS; ++i) {
         if (!s_clients[i].active || !s_clients[i].authenticated ||
-            (require_subscription && !s_clients[i].subscribed)) {
+            (require_subscription && !s_clients[i].subscribed) ||
+            s_clients[i].tx_pending || s_clients[i].server == NULL ||
+            s_clients[i].fd < 0) {
             continue;
         }
-        httpd_ws_frame_t ws_pkt = {
-            .final = true,
-            .fragmented = false,
-            .type = HTTPD_WS_TYPE_TEXT,
-            .payload = (uint8_t *)json_str,
-            .len = strlen(json_str),
-        };
-        const httpd_handle_t server = s_clients[i].server;
-        const int fd = s_clients[i].fd;
-        const esp_err_t err = httpd_ws_send_frame_async(server, fd, &ws_pkt);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "WS send failed for fd %d: %s; closing stale session",
-                     fd, esp_err_to_name(err));
-            failed[failed_count].server = server;
-            failed[failed_count].fd = fd;
-            failed_count++;
-            ws_remove_client(server, fd);
-        }
+        s_clients[i].tx_pending = true;
+        targets[target_count].server = s_clients[i].server;
+        targets[target_count].fd = s_clients[i].fd;
+        target_count++;
     }
     if (s_mutex != NULL) {
         xSemaphoreGive(s_mutex);
     }
 
-    /* Do not call the HTTP server close path while holding the client mutex.
-     * A dead socket must be closed so the browser observes close and reconnects;
-     * merely freeing its slot leaves a silent, permanently stale WebSocket. */
-    for (size_t i = 0U; i < failed_count; ++i) {
-        if (failed[i].server != NULL && failed[i].fd >= 0) {
-            (void)httpd_sess_trigger_close(failed[i].server, failed[i].fd);
+    for (size_t i = 0U; i < target_count; ++i) {
+        if (json_len > SIZE_MAX - sizeof(ws_send_work_t) - 1U) {
+            break;
+        }
+        ws_send_work_t *work = malloc(sizeof(*work) + json_len + 1U);
+        if (work == NULL) {
+            if (s_mutex != NULL) {
+                xSemaphoreTake(s_mutex, portMAX_DELAY);
+                const int idx = ws_find_client(targets[i].server, targets[i].fd);
+                if (idx >= 0) s_clients[idx].tx_pending = false;
+                xSemaphoreGive(s_mutex);
+            }
+            ESP_LOGW(TAG, "Unable to allocate queued WS payload (%u bytes)",
+                     (unsigned)json_len);
+            continue;
+        }
+        work->server = targets[i].server;
+        work->fd = targets[i].fd;
+        work->payload_len = json_len;
+        memcpy(work->payload, json_str, json_len + 1U);
+
+        const esp_err_t queue_err =
+            httpd_queue_work(work->server, ws_send_work, work);
+        if (queue_err != ESP_OK) {
+            if (s_mutex != NULL) {
+                xSemaphoreTake(s_mutex, portMAX_DELAY);
+                const int idx = ws_find_client(targets[i].server, targets[i].fd);
+                if (idx >= 0) s_clients[idx].tx_pending = false;
+                xSemaphoreGive(s_mutex);
+            }
+            ESP_LOGW(TAG, "Unable to queue WS frame for fd %d: %s",
+                     work->fd, esp_err_to_name(queue_err));
+            free(work);
         }
     }
     free(json_str);
