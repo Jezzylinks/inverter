@@ -810,6 +810,7 @@ esp_err_t websocket_server_unregister(httpd_handle_t server)
                 s_clients[i].active = false;
                 s_clients[i].authenticated = false;
                 s_clients[i].subscribed = false;
+                s_clients[i].tx_pending = false;
             }
         }
         if (s_mutex != NULL) {
