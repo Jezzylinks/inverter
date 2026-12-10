@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 
 #include "esp_log.h"
+#include "esp_err.h"
 #include "esp_spiffs.h"
 
 #define WEB_DASHBOARD_TAG "WEB_DASHBOARD"
@@ -52,9 +53,16 @@ static esp_err_t send_file(httpd_req_t *req, const char *path, const char *conte
             break;
         }
     }
+    if (err == ESP_OK && ferror(file)) {
+        err = ESP_FAIL;
+    }
     fclose(file);
     if (err == ESP_OK) {
         err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(WEB_DASHBOARD_TAG, "HTTP response failed for %s: %s",
+                 path, esp_err_to_name(err));
     }
     return err;
 }
