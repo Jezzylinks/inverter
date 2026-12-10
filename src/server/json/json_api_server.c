@@ -49,16 +49,15 @@ esp_err_t json_api_send(httpd_req_t *req, cJSON *root, int status_code)
     {
         cJSON_Delete(root);
         httpd_resp_set_status(req, "500 Internal Server Error");
-        httpd_resp_sendstr(req, "{\"error\":\"JSON serialization failed\"}");
-        return ESP_OK;
+        return httpd_resp_sendstr(req, "{\"error\":\"JSON serialization failed\"}");
     }
 
     httpd_resp_set_status(req, api_status_line(status_code));
-    httpd_resp_sendstr(req, json_str);
+    const esp_err_t send_err = httpd_resp_sendstr(req, json_str);
 
     free(json_str);
     cJSON_Delete(root);
-    return ESP_OK;
+    return send_err;
 }
 
 esp_err_t json_api_options_handler(httpd_req_t *req)
