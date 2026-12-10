@@ -676,6 +676,11 @@ static esp_err_t network_services_start_locked(void)
     /* Leave room in LWIP for the TLS listener, captive DNS, MQTT and NTP. */
     http_config.max_open_sockets = NETWORK_HTTP_MAX_OPEN_SOCKETS;
     http_config.stack_size = NETWORK_HTTP_STACK_SIZE;
+    /* A stalled WebSocket peer must not monopolize the single HTTPD task for
+     * the default five-second socket-send timeout. Local dashboard clients
+     * should drain 1 KiB response chunks quickly; fail/retire a stalled peer
+     * promptly so ordinary HTTP/API requests remain serviceable. */
+    http_config.send_wait_timeout = 2U;
     http_config.lru_purge_enable = true;
     http_config.close_fn = websocket_server_session_closed;
 
