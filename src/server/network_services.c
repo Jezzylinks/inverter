@@ -92,6 +92,9 @@ static uint32_t s_status_generation;
  * Cleared only by network_services_init() on re-initialisation. */
 static volatile bool s_teardown_pending;
 
+static void network_services_log_sync_create_failure(const char *reason,
+                                                       BaseType_t result);
+
 static void services_lock(void)
 {
     if (s_mutex != NULL) {
