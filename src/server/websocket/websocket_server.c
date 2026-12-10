@@ -42,7 +42,6 @@ typedef struct
     bool authenticated;
     bool subscribed;
     bool tx_pending;
-    uint8_t tx_failures;
 } ws_client_t;
 
 static ws_client_t s_clients[WS_MAX_CLIENTS];
@@ -77,7 +76,6 @@ static int ws_alloc_client(httpd_handle_t server, int fd)
             s_clients[i].authenticated = !sys_state.security.enabled;
             s_clients[i].subscribed = false;
             s_clients[i].tx_pending = false;
-            s_clients[i].tx_failures = 0U;
             return i;
         }
     }
@@ -96,7 +94,6 @@ static void ws_remove_client(httpd_handle_t server, int fd)
         s_clients[idx].authenticated = false;
         s_clients[idx].subscribed = false;
         s_clients[idx].tx_pending = false;
-        s_clients[idx].tx_failures = 0U;
     }
 }
 
@@ -193,22 +190,14 @@ static void ws_send_work(void *arg)
         const int idx = ws_find_client(work->server, work->fd);
         if (idx >= 0) {
             s_clients[idx].tx_pending = false;
-            if (err == ESP_OK) {
-                s_clients[idx].tx_failures = 0U;
-            } else if (httpd_ws_get_fd_info(work->server, work->fd) ==
-                       HTTPD_WS_CLIENT_INVALID) {
+            if (err != ESP_OK) {
+                /* A failed WebSocket frame may already have sent its header
+                 * or part of its payload. The stream is no longer safely
+                 * retryable, even when the underlying errno was EAGAIN.
+                 * Retire this peer immediately instead of letting repeated
+                 * socket-send timeouts stall the shared HTTPD task. */
+                close_session = true;
                 ws_remove_client(work->server, work->fd);
-            } else {
-                /* EAGAIN/EWOULDBLOCK is temporary backpressure. Tolerate
-                 * isolated failures and retire only a repeatedly failing
-                 * session so one slow browser cannot occupy a slot forever. */
-                if (s_clients[idx].tx_failures < UINT8_MAX) {
-                    ++s_clients[idx].tx_failures;
-                }
-                if (s_clients[idx].tx_failures >= 3U) {
-                    close_session = true;
-                    ws_remove_client(work->server, work->fd);
-                }
             }
         }
         xSemaphoreGive(s_mutex);
@@ -220,7 +209,7 @@ static void ws_send_work(void *arg)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Queued WS send failed for fd %d: %s%s",
                  work->fd, esp_err_to_name(err),
-                 close_session ? "; closing after repeated failures" : "");
+                 close_session ? "; retiring failed frame session" : "");
     }
     free(work);
 }
@@ -829,7 +818,6 @@ esp_err_t websocket_server_unregister(httpd_handle_t server)
                 s_clients[i].authenticated = false;
                 s_clients[i].subscribed = false;
                 s_clients[i].tx_pending = false;
-                s_clients[i].tx_failures = 0U;
             }
         }
         if (s_mutex != NULL) {
