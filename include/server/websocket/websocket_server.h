@@ -42,7 +42,12 @@ extern "C"
      */
     esp_err_t websocket_server_unregister(httpd_handle_t server);
 
-    /** Remove tracked WebSocket state when an HTTPD session closes unexpectedly. */
+    /**
+     * @brief HTTPD close_fn for both listeners.
+     *
+     * Removes tracked WebSocket state and closes the socket. HTTPD does not
+     * call close() itself when close_fn is set.
+     */
     void websocket_server_session_closed(httpd_handle_t server, int fd);
 
     /**

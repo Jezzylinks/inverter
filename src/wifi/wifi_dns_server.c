@@ -323,9 +323,11 @@ esp_err_t wifi_dns_server_stop(void)
     }
 
     s_running = false;
-    dns_socket_destroy();
 
-    /* Wait up to 2 seconds for task to exit. Closing the socket unblocks recvfrom. */
+    /* The task owns the socket and closes it when its 1 s receive timeout
+     * next expires. Closing it here as well could close the same descriptor
+     * twice, and lwIP may already have reused the number for another socket.
+     * Wait up to 2 seconds for the task to exit. */
     if (s_dns_task != NULL)
     {
         int wait_count = 20;
@@ -334,8 +336,6 @@ esp_err_t wifi_dns_server_stop(void)
             vTaskDelay(pdMS_TO_TICKS(100));
         }
     }
-
-    dns_socket_destroy();
 
     return ESP_OK;
 }

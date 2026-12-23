@@ -11,6 +11,8 @@
 #include "esp_https_server.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -41,6 +43,14 @@
 #define NETWORK_HTTPS_CERT_PATH "/www/https_server.crt"
 #define NETWORK_HTTPS_KEY_PATH "/www/https_server.key"
 #define NETWORK_SYNC_TASK_STACK_SIZE 8192U
+#define NETWORK_SYNC_RETRY_MIN_MS 1000U
+#define NETWORK_SYNC_RETRY_MAX_MS 30000U
+/* A phone that leaves the AP sends no FIN. TCP keep-alive reclaims its HTTP
+ * and WebSocket sessions after about 15 + 3 * 5 = 30 seconds of silence. */
+#define NETWORK_KEEPALIVE_IDLE_S 15
+#define NETWORK_KEEPALIVE_INTERVAL_S 5
+#define NETWORK_KEEPALIVE_COUNT 3
+#define NETWORK_HEALTH_PERIOD_US (60ULL * 1000000ULL)
 /* JSON API (64 handlers incl. OPTIONS) + dashboard (3) + WebSocket (1) = 68.
  * Each spare slot costs one pointer, so keep generous headroom: when this was
  * 64 the last handlers failed with ESP_ERR_HTTPD_HANDLERS_FULL, the WebSocket
@@ -82,6 +92,9 @@ static bool s_internet_ready;
 static bool s_station_services_running;
 static bool s_suspended_for_ota;
 static bool s_sync_scheduled;
+static esp_timer_handle_t s_retry_timer;
+static esp_timer_handle_t s_health_timer;
+static uint32_t s_retry_delay_ms;
 /* Detect status updates that arrive while the sync worker is already running. */
 static uint32_t s_status_generation;
 /* Set atomically by network_services_begin_teardown() before any Wi-Fi
@@ -94,6 +107,7 @@ static volatile bool s_teardown_pending;
 
 static void network_services_log_sync_create_failure(const char *reason,
                                                        BaseType_t result);
+static void network_services_request_sync(const char *reason);
 
 static void services_lock(void)
 {
@@ -122,43 +136,99 @@ static void mqtt_status_callback(mqtt_status_t status)
     }
 }
 
-static void network_services_sync_task(void *arg)
+typedef struct {
+    bool local_ready;
+    bool ap_ready;
+    bool station_wanted;
+} network_desired_t;
+
+/* What should be running for the current interface state. */
+static network_desired_t network_services_desired(void)
 {
-    (void)arg;
-
-    /* Synchronize local/AP services and station/internet services separately.
-     * AP readiness is sufficient for the local HTTP/WebSocket/mDNS layer, but
-     * it must never be treated as station/internet readiness for NTP or MQTT. */
-    if (s_teardown_pending) {
-        services_lock();
-        s_sync_scheduled = false;
-        services_unlock();
-        vTaskDelete(NULL);
-        return;
-    }
-
     services_lock();
-    const uint32_t status_generation = s_status_generation;
     const bool station_ready = s_station_ready;
     const bool internet_ready = s_internet_ready;
-    const bool local_running = s_running;
-    const bool station_services_running = s_station_services_running;
     services_unlock();
 
     const wifi_mode_t mode = wifi_manager_get_mode();
     const bool station_capable = mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA;
     const bool ap_capable = mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA;
-    const bool ap_ready = ap_capable && wifi_events_is_ap_active();
-    const bool local_ready = station_ready || ap_ready;
 
-    if (local_ready && !local_running) {
-        esp_err_t start_err = ESP_FAIL;
+    network_desired_t desired;
+    desired.ap_ready = ap_capable && wifi_events_is_ap_active();
+    desired.local_ready = station_ready || desired.ap_ready;
+    desired.station_wanted = station_capable && station_ready && internet_ready;
+    return desired;
+}
+
+/* True when the running services differ from the desired ones. The local
+ * listener is deliberately never stopped from here (see the sync pass). */
+static bool network_services_sync_needed(void)
+{
+    const network_desired_t desired = network_services_desired();
+    services_lock();
+    const bool needed =
+        (desired.local_ready && !s_running) ||
+        desired.ap_ready != (s_captive_dns_running &&
+                             wifi_dns_server_is_running()) ||
+        desired.station_wanted != s_station_services_running;
+    services_unlock();
+    return needed;
+}
+
+/* Caller holds the lifecycle lock. */
+static void network_services_sync_portal_and_station(
+    const network_desired_t *desired)
+{
+    /* AP/APSTA owns the captive-DNS side of the local portal.  The
+     * normal HTTP/API/dashboard server remains shared with the local service
+     * layer, so we start only the DNS redirector here rather than creating a
+     * second HTTP server on port 80. */
+    services_lock();
+    const bool captive_dns_running =
+        s_captive_dns_running && wifi_dns_server_is_running();
+    services_unlock();
+    if (desired->ap_ready && !captive_dns_running) {
+        if (wifi_dns_server_start() == ESP_OK) {
+            services_lock();
+            s_captive_dns_running = true;
+            services_unlock();
+            ESP_LOGI(NETWORK_SERVICES_TAG, "Captive portal DNS started for AP");
+        }
+    } else if (!desired->ap_ready && captive_dns_running) {
+        (void)wifi_dns_server_stop();
+        services_lock();
+        s_captive_dns_running = false;
+        services_unlock();
+        ESP_LOGI(NETWORK_SERVICES_TAG, "Captive portal DNS stopped");
+    }
+
+    /* NTP/MQTT are upstream services, not merely station-IP services.
+     * Keep them stopped until the monitor confirms outbound connectivity;
+     * losing internet must not stop the local AP/web control path above. */
+    services_lock();
+    const bool station_services_running = s_station_services_running;
+    services_unlock();
+    if (desired->station_wanted && !station_services_running) {
+        (void)network_services_start_station_services();
+    } else if (!desired->station_wanted && station_services_running) {
+        (void)network_services_stop_station_services();
+    }
+}
+
+static void network_services_sync_pass(void)
+{
+    /* Synchronize local/AP services and station/internet services separately.
+     * AP readiness is sufficient for the local HTTP/WebSocket/mDNS layer, but
+     * it must never be treated as station/internet readiness for NTP or MQTT. */
+    const network_desired_t desired = network_services_desired();
+
+    if (desired.local_ready && !network_services_is_running()) {
         for (unsigned attempt = 0U; attempt < 3U; ++attempt) {
             if (s_teardown_pending) {
-                start_err = ESP_ERR_INVALID_STATE;
                 break;
             }
-            start_err = network_services_start();
+            const esp_err_t start_err = network_services_start();
             if (start_err == ESP_OK) {
                 break;
             }
@@ -177,64 +247,138 @@ static void network_services_sync_task(void *arg)
      * Keep the listener alive while Wi-Fi remains enabled; explicit Wi-Fi OFF,
      * provisioning and OTA paths still stop it through their existing owners. */
 
-    /* AP/APSTA owns the captive-DNS side of the local portal.  The
-     * normal HTTP/API/dashboard server remains shared with the local service
-     * layer, so we start only the DNS redirector here rather than creating a
-     * second HTTP server on port 80. */
+    /* Hold the lifecycle lock while changing DNS/NTP/MQTT, so that
+     * network_services_stop() (Wi-Fi off, OTA) cannot finish while one of them
+     * is still starting and leave it running. */
+    if (s_lifecycle_mutex != NULL &&
+        xSemaphoreTake(s_lifecycle_mutex, pdMS_TO_TICKS(20000)) != pdTRUE) {
+        return;
+    }
+    if (!s_teardown_pending) {
+        network_services_sync_portal_and_station(&desired);
+    }
+    if (s_lifecycle_mutex != NULL) {
+        xSemaphoreGive(s_lifecycle_mutex);
+    }
+}
+
+static void network_services_schedule_retry(void)
+{
+    if (s_retry_timer == NULL || s_teardown_pending) {
+        return;
+    }
     services_lock();
-    const bool captive_dns_running = s_captive_dns_running;
+    s_retry_delay_ms = s_retry_delay_ms == 0U ? NETWORK_SYNC_RETRY_MIN_MS
+                                              : s_retry_delay_ms * 2U;
+    if (s_retry_delay_ms > NETWORK_SYNC_RETRY_MAX_MS) {
+        s_retry_delay_ms = NETWORK_SYNC_RETRY_MAX_MS;
+    }
+    const uint32_t delay_ms = s_retry_delay_ms;
     services_unlock();
-    if (ap_ready && !captive_dns_running) {
-        if (wifi_dns_server_start() == ESP_OK) {
-            services_lock();
-            s_captive_dns_running = true;
-            services_unlock();
-            ESP_LOGI(NETWORK_SERVICES_TAG, "Captive portal DNS started for AP");
-        }
-    } else if (!ap_ready && captive_dns_running) {
-        (void)wifi_dns_server_stop();
+    /* ESP_ERR_INVALID_STATE means a retry is already pending. */
+    if (esp_timer_start_once(s_retry_timer, (uint64_t)delay_ms * 1000ULL) == ESP_OK) {
+        ESP_LOGW(NETWORK_SERVICES_TAG, "Synchronization retry in %u ms",
+                 (unsigned)delay_ms);
+    }
+}
+
+static void network_services_sync_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
         services_lock();
-        s_captive_dns_running = false;
+        const uint32_t status_generation = s_status_generation;
         services_unlock();
-        ESP_LOGI(NETWORK_SERVICES_TAG, "Captive portal DNS stopped");
-    }
 
-    /* NTP/MQTT are upstream services, not merely station-IP services.
-     * Keep them stopped until the monitor confirms outbound connectivity;
-     * losing internet must not stop the local AP/web control path above. */
-    if (station_capable && station_ready && internet_ready &&
-        !station_services_running) {
-        (void)network_services_start_station_services();
-    } else if ((!station_capable || !station_ready || !internet_ready) &&
-               station_services_running) {
-        (void)network_services_stop_station_services();
-    }
-
-    bool rerun = false;
-    services_lock();
-    if (s_status_generation != status_generation && !s_teardown_pending) {
-        /* A Wi-Fi/internet event arrived during this pass. Keep the admission
-         * flag set and run another pass so that the newest state is applied. */
-        rerun = true;
-    } else {
-        s_sync_scheduled = false;
-    }
-    services_unlock();
-
-    if (rerun) {
-        const BaseType_t create_result =
-            xTaskCreatePinnedToCore(network_services_sync_task,
-                                    "net_services_sync",
-                                    NETWORK_SYNC_TASK_STACK_SIZE,
-                                    NULL, 4U, NULL, APP_CORE_SYSTEM);
-        if (create_result != pdPASS) {
-            services_lock();
-            s_sync_scheduled = false;
-            services_unlock();
-            network_services_log_sync_create_failure("follow-up", create_result);
+        if (!s_teardown_pending) {
+            network_services_sync_pass();
         }
+        const bool unmet = !s_teardown_pending && network_services_sync_needed();
+
+        bool recovered = false;
+        services_lock();
+        /* A Wi-Fi/internet event that arrived during this pass is applied by
+         * running again in this task, without allocating another one. */
+        const bool rerun =
+            s_status_generation != status_generation && !s_teardown_pending;
+        if (!rerun) {
+            s_sync_scheduled = false;
+            if (!unmet) {
+                recovered = s_retry_delay_ms != 0U;
+                s_retry_delay_ms = 0U;
+            }
+        }
+        services_unlock();
+
+        if (rerun) {
+            continue;
+        }
+        if (unmet) {
+            ESP_LOGW(NETWORK_SERVICES_TAG, "Synchronization incomplete");
+            network_services_schedule_retry();
+        } else if (recovered) {
+            ESP_LOGI(NETWORK_SERVICES_TAG, "Recovery completed");
+        }
+        break;
     }
     vTaskDelete(NULL);
+}
+
+/* Start the worker only when there is something to change, at most one at a
+ * time. Never blocks, so it is safe from Wi-Fi status callbacks. */
+static void network_services_request_sync(const char *reason)
+{
+    if (!s_initialized || s_teardown_pending || !network_services_sync_needed()) {
+        return;
+    }
+    services_lock();
+    const bool schedule = !s_sync_scheduled;
+    s_sync_scheduled = true;
+    services_unlock();
+    if (!schedule) {
+        return;
+    }
+    const BaseType_t create_result =
+        xTaskCreatePinnedToCore(network_services_sync_task, "net_services_sync",
+                                NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U, NULL,
+                                APP_CORE_SYSTEM);
+    if (create_result != pdPASS) {
+        services_lock();
+        s_sync_scheduled = false;
+        services_unlock();
+        network_services_log_sync_create_failure(reason, create_result);
+        network_services_schedule_retry();
+    }
+}
+
+static void network_services_retry_cb(void *arg)
+{
+    (void)arg;
+    network_services_request_sync("retry");
+}
+
+/* One line a minute. "sockets" counts open lwIP descriptors directly, so a
+ * leak shows up as a number that climbs and never comes back down. */
+static void network_services_health_cb(void *arg)
+{
+    (void)arg;
+    if (!network_services_is_running()) {
+        return;
+    }
+    /* No Wi-Fi event follows a captive DNS task that failed on its own. */
+    network_services_request_sync("health");
+    unsigned open_sockets = 0U;
+    for (int fd = LWIP_SOCKET_OFFSET; fd < FD_SETSIZE; ++fd) {
+        if (fcntl(fd, F_GETFL, 0) >= 0) {
+            ++open_sockets;
+        }
+    }
+    ESP_LOGI(NETWORK_SERVICES_TAG,
+             "Health: sockets=%u/%d heap=%u largest=%u min=%u",
+             open_sockets, CONFIG_LWIP_MAX_SOCKETS,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
 static void network_services_log_sync_create_failure(const char *reason,
@@ -274,30 +418,13 @@ static void network_wifi_status_callback(const wifi_status_t *status)
         const char *state = local_ready ? "connected" : "offline";
         (void)mdns_service_update_status(state, status->rssi);
     }
-    bool schedule = false;
     services_lock();
     s_station_ready = !provisioning && station_ready;
     s_internet_ready = !provisioning && station_ready &&
                        status->internet_available;
     ++s_status_generation;
-    if (!s_sync_scheduled) {
-        s_sync_scheduled = true;
-        schedule = true;
-    }
     services_unlock();
-    if (schedule) {
-        const BaseType_t create_result =
-            xTaskCreatePinnedToCore(network_services_sync_task,
-                                    "net_services_sync",
-                                    NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
-                                    NULL, APP_CORE_SYSTEM);
-        if (create_result != pdPASS) {
-            services_lock();
-            s_sync_scheduled = false;
-            services_unlock();
-            network_services_log_sync_create_failure("status-event", create_result);
-        }
-    }
+    network_services_request_sync("status-event");
 }
 
 static void mqtt_message_callback(const mqtt_message_t *message)
@@ -409,6 +536,17 @@ static char *network_https_read_pem(const char *path, size_t *out_len)
     return pem;
 }
 
+/* A failed TLS handshake never attaches a transport context, and HTTPD closes
+ * that socket itself after this callback. Closing it here as well could close a
+ * descriptor another task has just been given. */
+static void network_services_https_session_closed(httpd_handle_t server, int fd)
+{
+    if (httpd_sess_get_transport_ctx(server, fd) == NULL) {
+        return;
+    }
+    websocket_server_session_closed(server, fd);
+}
+
 static esp_err_t network_services_start_https_dashboard(void)
 {
     if (s_https_server != NULL) {
@@ -432,7 +570,11 @@ static esp_err_t network_services_start_https_dashboard(void)
     config.httpd.max_open_sockets = NETWORK_HTTPS_MAX_OPEN_SOCKETS;
     config.httpd.stack_size = NETWORK_HTTPS_STACK_SIZE;
     config.httpd.lru_purge_enable = true;
-    config.httpd.close_fn = websocket_server_session_closed;
+    config.httpd.close_fn = network_services_https_session_closed;
+    config.httpd.keep_alive_enable = true;
+    config.httpd.keep_alive_idle = NETWORK_KEEPALIVE_IDLE_S;
+    config.httpd.keep_alive_interval = NETWORK_KEEPALIVE_INTERVAL_S;
+    config.httpd.keep_alive_count = NETWORK_KEEPALIVE_COUNT;
     config.servercert = (const uint8_t *)cert_pem;
     config.servercert_len = cert_len;
     config.prvtkey_pem = (const uint8_t *)key_pem;
@@ -589,6 +731,25 @@ esp_err_t network_services_init(void)
     s_sync_scheduled = false;
     s_status_generation = 0U;
     s_teardown_pending = false;
+    s_retry_delay_ms = 0U;
+    if (s_retry_timer == NULL) {
+        const esp_timer_create_args_t retry_args = {
+            .callback = network_services_retry_cb, .name = "net_retry"};
+        err = esp_timer_create(&retry_args, &s_retry_timer);
+        if (err != ESP_OK) {
+            vSemaphoreDelete(s_mutex);
+            s_mutex = NULL;
+            return err;
+        }
+    }
+    if (s_health_timer == NULL) {
+        const esp_timer_create_args_t health_args = {
+            .callback = network_services_health_cb, .name = "net_health"};
+        /* Diagnostics only: run without it if it cannot be created. */
+        if (esp_timer_create(&health_args, &s_health_timer) != ESP_OK) {
+            s_health_timer = NULL;
+        }
+    }
     const esp_err_t dns_init_err = wifi_dns_server_init();
     if (dns_init_err != ESP_OK) {
         vSemaphoreDelete(s_mutex);
@@ -603,6 +764,9 @@ esp_err_t network_services_init(void)
         return callback_err;
     }
     s_initialized = true;
+    if (s_health_timer != NULL) {
+        (void)esp_timer_start_periodic(s_health_timer, NETWORK_HEALTH_PERIOD_US);
+    }
     return ESP_OK;
 }
 
@@ -636,6 +800,12 @@ esp_err_t network_services_deinit(void)
         ESP_LOGE(NETWORK_SERVICES_TAG,
                  "Network sync worker did not drain; retaining mutexes safely");
         return ESP_ERR_TIMEOUT;
+    }
+    if (s_retry_timer != NULL) {
+        (void)esp_timer_stop(s_retry_timer);
+    }
+    if (s_health_timer != NULL) {
+        (void)esp_timer_stop(s_health_timer);
     }
     (void)wifi_dns_server_stop();
     (void)wifi_dns_server_deinit();
@@ -678,6 +848,10 @@ static esp_err_t network_services_start_locked(void)
     http_config.stack_size = NETWORK_HTTP_STACK_SIZE;
     http_config.lru_purge_enable = true;
     http_config.close_fn = websocket_server_session_closed;
+    http_config.keep_alive_enable = true;
+    http_config.keep_alive_idle = NETWORK_KEEPALIVE_IDLE_S;
+    http_config.keep_alive_interval = NETWORK_KEEPALIVE_INTERVAL_S;
+    http_config.keep_alive_count = NETWORK_KEEPALIVE_COUNT;
 
     NS_HEAP("start:begin");
     httpd_handle_t server = NULL;
@@ -752,6 +926,7 @@ static esp_err_t network_services_start_locked(void)
     s_running = true;
     services_unlock();
 
+    ESP_LOGI(NETWORK_SERVICES_TAG, "HTTP server startup completed");
     ESP_LOGI(NETWORK_SERVICES_TAG, "Local network services started for %s mode",
              wifi_manager_get_mode() == WIFI_MODE_STA ? "STA" :
              wifi_manager_get_mode() == WIFI_MODE_AP ? "AP" : "APSTA");
@@ -797,7 +972,11 @@ static esp_err_t network_services_stop_locked(void)
      * → httpd_start() → tcpip_callback() after esp_wifi_stop() has already
      * destroyed the lwIP TCP/IP mailbox, causing the 'Invalid mbox' assert. */
     s_teardown_pending = true;
+    if (s_retry_timer != NULL) {
+        (void)esp_timer_stop(s_retry_timer);
+    }
     services_lock();
+    s_retry_delay_ms = 0U;
     const bool was_running = s_running;
     const bool mdns_running = s_mdns_running;
     s_running = false;
@@ -873,27 +1052,10 @@ void network_services_resume_after_ota(void)
     s_teardown_pending = false;
     ESP_LOGI(NETWORK_SERVICES_TAG,
              "Resuming local network services after firmware download");
-    bool schedule = false;
     services_lock();
     ++s_status_generation;
-    if (!s_sync_scheduled) {
-        s_sync_scheduled = true;
-        schedule = true;
-    }
     services_unlock();
-    if (schedule) {
-        const BaseType_t create_result =
-            xTaskCreatePinnedToCore(network_services_sync_task,
-                                    "net_services_sync",
-                                    NETWORK_SYNC_TASK_STACK_SIZE, NULL, 4U,
-                                    NULL, APP_CORE_SYSTEM);
-        if (create_result != pdPASS) {
-            services_lock();
-            s_sync_scheduled = false;
-            services_unlock();
-            network_services_log_sync_create_failure("resume", create_result);
-        }
-    }
+    network_services_request_sync("resume");
 }
 
 bool network_services_is_running(void)

@@ -30,7 +30,7 @@ static void api_add_mqtt_config(cJSON *root, const network_mqtt_config_t *config
 static esp_err_t api_services_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     network_services_status_t status;
     network_mqtt_config_t config;
     network_services_get_status(&status);
@@ -57,7 +57,7 @@ static esp_err_t api_fault_history_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
 
     fault_log_entry_t entries[API_FAULT_HISTORY_LIMIT] = {0};

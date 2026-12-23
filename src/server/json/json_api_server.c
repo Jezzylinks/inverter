@@ -93,6 +93,22 @@ esp_err_t json_api_receive_json(httpd_req_t *req, cJSON **json)
     return *json != NULL ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 
+/* A rejected request has already been answered, so the caller must stop.
+ * ESP_ERR_INVALID_STATE says so; a failed send says close the connection. */
+static esp_err_t json_api_reject(httpd_req_t *req, const char *message)
+{
+    cJSON *error = cJSON_CreateObject();
+    cJSON_AddStringToObject(error, "error", message);
+    return json_api_send(req, error, 401) == ESP_OK ? ESP_ERR_INVALID_STATE
+                                                    : ESP_FAIL;
+}
+
+esp_err_t json_api_auth_result(esp_err_t auth_err)
+{
+    /* Keep the connection open when the 401 was delivered. */
+    return auth_err == ESP_ERR_INVALID_STATE ? ESP_OK : auth_err;
+}
+
 esp_err_t json_api_require_pin(httpd_req_t *req)
 {
     if (!req || !sys_state.security.enabled || req->method == HTTP_OPTIONS) {
@@ -100,30 +116,22 @@ esp_err_t json_api_require_pin(httpd_req_t *req)
     }
     const size_t header_len = httpd_req_get_hdr_value_len(req, "X-Inverter-PIN");
     if (header_len != SECURITY_PIN_LEN) {
-        cJSON *error = cJSON_CreateObject();
-        cJSON_AddStringToObject(error, "error", "PIN required");
-        return json_api_send(req, error, 401);
+        return json_api_reject(req, "PIN required");
     }
     char pin_text[SECURITY_PIN_LEN + 1U] = {0};
     if (httpd_req_get_hdr_value_str(req, "X-Inverter-PIN", pin_text,
                                     sizeof(pin_text)) != ESP_OK) {
-        cJSON *error = cJSON_CreateObject();
-        cJSON_AddStringToObject(error, "error", "Invalid PIN header");
-        return json_api_send(req, error, 401);
+        return json_api_reject(req, "Invalid PIN header");
     }
     uint8_t pin[SECURITY_PIN_LEN] = {0};
     for (size_t i = 0; i < SECURITY_PIN_LEN; ++i) {
         if (pin_text[i] < '0' || pin_text[i] > '9') {
-            cJSON *error = cJSON_CreateObject();
-            cJSON_AddStringToObject(error, "error", "Invalid PIN");
-            return json_api_send(req, error, 401);
+            return json_api_reject(req, "Invalid PIN");
         }
         pin[i] = (uint8_t)(pin_text[i] - '0');
     }
     if (!security_verify_pin(pin)) {
-        cJSON *error = cJSON_CreateObject();
-        cJSON_AddStringToObject(error, "error", "Unauthorized");
-        return json_api_send(req, error, 401);
+        return json_api_reject(req, "Unauthorized");
     }
     return ESP_OK;
 }

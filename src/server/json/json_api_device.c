@@ -136,7 +136,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
 
     system_state_t state;
@@ -208,7 +208,7 @@ static esp_err_t api_system_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
 
     char time_text[32] = "unset";
@@ -242,7 +242,7 @@ static esp_err_t api_inverter_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     system_state_t state;
     snapshot_system_state(&state);
@@ -283,7 +283,7 @@ static esp_err_t api_inverter_handler(httpd_req_t *req)
 static esp_err_t api_inverter_control_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     if (req->content_len == 0 || req->content_len > 96) {
         cJSON *error = cJSON_CreateObject();
         cJSON_AddStringToObject(error, "error", "Invalid inverter control payload");
@@ -361,7 +361,7 @@ static esp_err_t api_battery_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     system_state_t state;
     snapshot_system_state(&state);
@@ -406,7 +406,7 @@ static esp_err_t api_solar_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) {
@@ -433,7 +433,7 @@ static esp_err_t api_load_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     system_state_t state;
     snapshot_system_state(&state);
@@ -465,7 +465,7 @@ static esp_err_t api_grid_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) {

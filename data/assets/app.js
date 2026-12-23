@@ -105,6 +105,8 @@
    * normally occupied by the dashboard WebSocket; a four-request REST cap
    * leaves headroom for the browser and occasional manual actions. */
   const MAX_PARALLEL_API_REQUESTS = location.protocol === 'https:' ? 1 : 4;
+  /* Longer than a Wi-Fi scan, the slowest request the firmware serves. */
+  const API_TIMEOUT_MS = 15000;
   let activeApiRequests = 0;
   const apiRequestWaiters = [];
   async function fetchApi(path, options) {
@@ -112,9 +114,18 @@
       await new Promise((resolve) => apiRequestWaiters.push(resolve));
     }
     activeApiRequests++;
+    /* After the phone leaves and rejoins the AP, a request can hang on a dead
+     * connection for minutes and hold its slot. Always give up eventually. */
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), API_TIMEOUT_MS);
     try {
-      return await fetch(path, options);
+      const response = await fetch(path, { ...options, signal: controller.signal });
+      /* The timeout covers the body too. */
+      const body = await response.text();
+      return new Response([204, 205, 304].includes(response.status) ? null : body,
+        { status: response.status, headers: response.headers });
     } finally {
+      window.clearTimeout(timeout);
       activeApiRequests--;
       const next = apiRequestWaiters.shift();
       if (next) next();
@@ -142,11 +153,11 @@
 
   /* ----------------------------- rendering ----------------------------- */
   function liveState() {
-    const wifiOk = Boolean(state.status && state.status.connected && state.status.got_ip);
+    if (navigator.onLine === false) return ['bad', 'No network', 'Reconnect to the inverter Wi-Fi'];
     if (state.authNeeded) return ['warn', 'PIN required', 'Unlock to see live data'];
     if (!state.apiOk) return ['bad', 'Offline', 'Device unreachable'];
     if (state.socketOk) return ['good', 'Live', `Last update: ${Math.max(0, Math.round((Date.now() - (state.lastTelemetryAt || Date.now())) / 1000))}s ago`];
-    return ['warn', 'Connecting', wifiOk ? 'Reconnecting…' : 'Waiting for network'];
+    return ['warn', 'Connecting', state.socketRetry > 0 ? 'Live updates reconnecting…' : 'Opening live updates'];
   }
   function renderLive() {
     const [t, label, sub] = liveState();
@@ -597,7 +608,13 @@
     state.seen.batLow = low;
   }
 
-  async function loadStatus() {
+  let statusInFlight = null;
+  function loadStatus() {
+    /* One status refresh at a time, however many timers and events ask. */
+    if (!statusInFlight) statusInFlight = refreshStatus().finally(() => { statusInFlight = null; });
+    return statusInFlight;
+  }
+  async function refreshStatus() {
     try {
       const [status, wifi, inverter] = await Promise.all([request('/api/v1/status'), request('/api/v1/wifi').catch(() => ({})), request('/api/v1/inverter').catch(() => ({}))]);
       state.apiOk = true; state.status = { ...status, ...wifi, state: status.state || wifi.state }; state.wifi = wifi; state.inverter = inverter;
@@ -680,6 +697,7 @@
   /* ------------------------------ WebSocket ------------------------------ */
   const WS_HEARTBEAT_MS = 20000;
   const WS_PONG_TIMEOUT_MS = 50000;
+  const WS_CONNECT_TIMEOUT_MS = 10000;
   function send(cmd, socket = state.socket) {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
   }
@@ -694,27 +712,55 @@
     state.socketHeartbeatTimer = window.setInterval(() => {
       if (sock !== state.socket || sock.readyState !== WebSocket.OPEN) return;
       if (Date.now() - state.lastSocketPongAt > WS_PONG_TIMEOUT_MS) {
-        /* Force the normal close/retry path instead of showing a stale Live state. */
-        try { sock.close(4000, 'heartbeat timeout'); } catch (_) { /* close is best effort */ }
+        dropSocket();
+        scheduleSocket();
         return;
       }
       send({ cmd: 'ping' }, sock);
     }, WS_HEARTBEAT_MS);
   }
+  /* Abandon the current socket. On a dead link the close handshake can take a
+   * minute or more, so do not wait for the close event before replacing it;
+   * the listeners ignore any socket that is no longer state.socket. */
+  function dropSocket() {
+    const sock = state.socket;
+    if (!sock) return;
+    state.socket = null;
+    stopSocketHeartbeat();
+    state.socketOk = false;
+    try { sock.close(); } catch (_) { /* close is best effort */ }
+    renderLive();
+  }
+  /* Used when there is a reason to think the network just came back. */
+  function reconnectNow() {
+    if (state.socketTimer) { window.clearTimeout(state.socketTimer); state.socketTimer = null; }
+    state.socketRetry = 0;
+    dropSocket();
+    loadAll();
+    connectSocket();
+  }
   function connectSocket() {
-    /* Keep a single socket lifecycle, including while the old socket is CLOSING.
-     * Its close event owns clearing state.socket and scheduling the next attempt. */
+    /* Only one socket at a time. */
     if (state.socket) return;
     try { state.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`); } catch (_) { scheduleSocket(); return; }
     const sock = state.socket;
+    /* Covers the upgrade and the authentication reply: the heartbeat only
+     * starts after that reply, so nothing else watches the socket until then. */
+    const connectTimer = window.setTimeout(() => {
+      if (sock !== state.socket) return;
+      dropSocket();
+      scheduleSocket();
+    }, WS_CONNECT_TIMEOUT_MS);
     sock.addEventListener('open', () => {
-      state.socketRetry = 0;
+      if (sock !== state.socket) return;
       send({ cmd: 'authenticate', pin: state.pin }, sock);
     });
     sock.addEventListener('message', (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
       if (m.type === 'authenticated') {
+        window.clearTimeout(connectTimer);
         if (m.ok) {
+          state.socketRetry = 0; /* reset only once the session is usable */
           state.socketOk = true;
           startSocketHeartbeat(sock);
           send({ cmd: 'subscribe' }, sock);
@@ -732,6 +778,7 @@
       else if (m.type === 'error' && m.error !== 'authentication_required') { logActivity(m.error || 'Live update error', 'bad'); }
     });
     sock.addEventListener('close', () => {
+      window.clearTimeout(connectTimer);
       if (sock !== state.socket) return;
       stopSocketHeartbeat();
       state.socketOk = false;
@@ -931,7 +978,14 @@
     $('otaCancel').addEventListener('click', () => otaAction('/api/v1/ota/cancel', $('otaCancel')));
     $('clearLog').addEventListener('click', () => { state.activity = []; renderActivity(); });
     $('clearNotifications').addEventListener('click', clearNotifications);
-    window.addEventListener('online', () => { loadAll(); connectSocket(); });
+    window.addEventListener('online', reconnectNow);
+    window.addEventListener('offline', () => { dropSocket(); renderLive(); });
+    /* Phones suspend background tabs; check the link again on return. */
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.socketOk) reconnectNow(); });
+    /* Free the ESP32 session on refresh or navigation, and reopen if the page
+     * is restored from the back/forward cache. */
+    window.addEventListener('pagehide', () => dropSocket());
+    window.addEventListener('pageshow', (e) => { if (e.persisted) reconnectNow(); });
 
     $('prefRange').value = state.range;
     $('prefRange').addEventListener('change', (e) => setRange(e.target.value));

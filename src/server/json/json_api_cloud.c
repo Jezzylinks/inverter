@@ -17,7 +17,7 @@ static void copy_json_string(cJSON *json, const char *name, char *destination, s
 static esp_err_t api_cloud_status_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cloud_reporting_config_t config;
     cloud_reporting_status_t status;
     const esp_err_t config_err = cloud_reporting_get_config(&config);
@@ -38,7 +38,7 @@ static esp_err_t api_cloud_status_handler(httpd_req_t *req)
 static esp_err_t api_cloud_config_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *json = NULL;
     esp_err_t err = json_api_receive_json(req, &json);
     if (err != ESP_OK) {

@@ -128,7 +128,7 @@ static bool apply_uint_field(const cJSON *root, const char *name, uint32_t *targ
 static esp_err_t api_status_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) {
         return ESP_ERR_NO_MEM;
@@ -244,7 +244,7 @@ static esp_err_t api_scan_handler(httpd_req_t *req)
     return json_api_send(req, error, 403);
 #else
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *root = cJSON_CreateObject();
     cJSON *networks = cJSON_CreateArray();
 
@@ -306,7 +306,7 @@ static esp_err_t api_connect_handler(httpd_req_t *req)
     }
 
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
 
     if (req->method != HTTP_POST)
     {
@@ -429,7 +429,7 @@ static esp_err_t api_disconnect_handler(httpd_req_t *req)
     }
 
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     esp_err_t err = wifi_controller_disconnect();
 
     cJSON *resp = cJSON_CreateObject();
@@ -457,7 +457,7 @@ static esp_err_t api_reset_handler(httpd_req_t *req)
     }
 
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
 
     if (req->method != HTTP_POST)
     {
@@ -483,7 +483,7 @@ static esp_err_t api_reset_handler(httpd_req_t *req)
 static esp_err_t api_config_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     wifi_manager_config_t config;
     memset(&config, 0, sizeof(config));
 
@@ -507,7 +507,7 @@ static esp_err_t api_config_handler(httpd_req_t *req)
 static esp_err_t api_config_update_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     if (req->content_len == 0 || req->content_len > 768) {
         cJSON *error = cJSON_CreateObject();
         cJSON_AddStringToObject(error, "error", "Invalid configuration payload length");

@@ -9,6 +9,7 @@
 
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -97,14 +98,23 @@ static void wifi_publish_state(wifi_connection_state_t state)
     }
 }
 
-/* Search interval for a saved network that is out of reach. Constant (not
- * exponential): the goal is to notice quickly when the host comes back, so
- * the delay never grows beyond WIFI_RECONNECT_STEADY_DELAY_MS. */
+static bool wifi_ap_has_clients(void)
+{
+    wifi_sta_list_t clients = {0};
+    return esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0;
+}
+
+/* Search interval for a saved network that is out of reach. Stepped rather
+ * than exponential so the host is noticed soon after it comes back: quick
+ * attempts first, then a steady rate that is slower while the local AP is in
+ * use. */
 static uint32_t wifi_reconnect_backoff_ms(uint8_t retry_count)
 {
-    return retry_count <= WIFI_RECONNECT_QUICK_ATTEMPTS
-               ? (uint32_t)WIFI_RECONNECT_DELAY_MS
-               : (uint32_t)WIFI_RECONNECT_STEADY_DELAY_MS;
+    if (retry_count <= WIFI_RECONNECT_QUICK_ATTEMPTS) {
+        return (uint32_t)WIFI_RECONNECT_DELAY_MS;
+    }
+    return wifi_ap_has_clients() ? (uint32_t)WIFI_RECONNECT_AP_CLIENT_DELAY_MS
+                                 : (uint32_t)WIFI_RECONNECT_STEADY_DELAY_MS;
 }
 
 static void wifi_schedule_reconnect(uint32_t delay_ms);
@@ -511,6 +521,13 @@ void wifi_event_handler(void *arg, esp_event_base_t event_base,
             if (event_data != NULL) {
                 const wifi_event_ap_staconnected_t *evt = event_data;
                 ESP_LOGI(WIFI_EVENTS_TAG, "Portal client " MACSTR " joined", MAC2STR(evt->mac));
+            }
+            break;
+        case WIFI_EVENT_AP_STADISCONNECTED:
+            if (event_data != NULL) {
+                /* Log only: one client leaving must not restart anything. */
+                const wifi_event_ap_stadisconnected_t *evt = event_data;
+                ESP_LOGI(WIFI_EVENTS_TAG, "Portal client " MACSTR " left", MAC2STR(evt->mac));
             }
             break;
         default:

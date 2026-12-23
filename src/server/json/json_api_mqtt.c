@@ -12,7 +12,7 @@
 static esp_err_t api_mqtt_config_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *json = NULL;
     esp_err_t err = json_api_receive_json(req, &json);
     if (err != ESP_OK) {
@@ -59,7 +59,7 @@ static esp_err_t api_mqtt_config_handler(httpd_req_t *req)
 static esp_err_t api_mqtt_connect_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     const esp_err_t err = network_services_mqtt_connect();
     cJSON *response = cJSON_CreateObject();
     cJSON_AddBoolToObject(response, "success", err == ESP_OK);
@@ -71,7 +71,7 @@ static esp_err_t api_mqtt_connect_handler(httpd_req_t *req)
 static esp_err_t api_mqtt_disconnect_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     const esp_err_t err = network_services_mqtt_disconnect();
     cJSON *response = cJSON_CreateObject();
     cJSON_AddBoolToObject(response, "success", err == ESP_OK);
@@ -82,7 +82,7 @@ static esp_err_t api_mqtt_disconnect_handler(httpd_req_t *req)
 static esp_err_t api_mqtt_publish_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *json = NULL;
     esp_err_t err = json_api_receive_json(req, &json);
     if (err != ESP_OK) {
@@ -109,7 +109,7 @@ static esp_err_t api_mqtt_publish_handler(httpd_req_t *req)
 static esp_err_t api_mqtt_subscribe_handler(httpd_req_t *req)
 {
     esp_err_t auth_err = json_api_require_pin(req);
-    if (auth_err != ESP_OK) return auth_err;
+    if (auth_err != ESP_OK) return json_api_auth_result(auth_err);
     cJSON *json = NULL;
     esp_err_t err = json_api_receive_json(req, &json);
     if (err != ESP_OK) {

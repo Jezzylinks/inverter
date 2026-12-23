@@ -28,7 +28,7 @@ static esp_err_t api_ota_status_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     app_ota_status_t status = {0};
     app_services_get_ota_status(&status);
@@ -69,7 +69,7 @@ static esp_err_t api_ota_check_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     return api_ota_action_response(req, app_services_check_for_update(true),
                                     "OTA manifest check started");
@@ -79,7 +79,7 @@ static esp_err_t api_ota_confirm_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     return api_ota_action_response(req, app_services_confirm_update(),
                                     "OTA update started");
@@ -89,7 +89,7 @@ static esp_err_t api_ota_start_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     esp_err_t err = app_services_request_update_confirmation();
     if (err == ESP_OK) {
@@ -102,7 +102,7 @@ static esp_err_t api_ota_cancel_handler(httpd_req_t *req)
 {
     const esp_err_t auth_err = json_api_require_pin(req);
     if (auth_err != ESP_OK) {
-        return auth_err;
+        return json_api_auth_result(auth_err);
     }
     return api_ota_action_response(req, app_services_cancel_update(),
                                     "OTA operation cancelled");

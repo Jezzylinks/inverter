@@ -28,6 +28,9 @@ extern "C"
  * radio is not scanning continuously. */
 #define WIFI_RECONNECT_QUICK_ATTEMPTS 3U
 #define WIFI_RECONNECT_STEADY_DELAY_MS 10000
+/* Each station search takes the single radio off the SoftAP channel. Search
+ * less often while a phone or computer is connected to the inverter's AP. */
+#define WIFI_RECONNECT_AP_CLIENT_DELAY_MS 30000
 #define WIFI_MONITOR_PERIOD_MS 5000
 #define WIFI_SCAN_PERIOD_MS 30000
 
