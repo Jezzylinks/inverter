@@ -13,6 +13,9 @@
 #ifndef ADC_DRIVER_REFERENCE_VOLTAGE
 #define ADC_DRIVER_REFERENCE_VOLTAGE 3.3f
 #endif
+#ifndef ADC_DEFAULT_VREF_MV
+#define ADC_DEFAULT_VREF_MV 1100
+#endif
 #ifndef ADC_DRIVER_RAW_FULL_SCALE
 #define ADC_DRIVER_RAW_FULL_SCALE 4095.0f
 #endif
@@ -35,6 +38,10 @@ bool adc_unit_init(adc_oneshot_unit_handle_t *handle, adc_unit_t unit_id);
 bool adc_calibration_init(adc_unit_t unit, adc_channel_t channel,
                           adc_atten_t atten,
                           adc_cali_handle_t *out_handle);
+
+/** True when the chip carries factory ADC calibration in eFuse. When false the
+ * calibration curve rests on the nominal reference voltage below. */
+bool adc_calibration_is_factory(void);
 
 /** Release a channel calibration handle created by adc_calibration_init(). */
 void adc_calibration_deinit(adc_cali_handle_t handle);

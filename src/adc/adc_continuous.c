@@ -45,6 +45,7 @@ typedef struct
     size_t channel_count;
     adc_continuous_isr_state_t *isr_state;
     int64_t started_at_us;
+    int64_t last_error_log_us;
     bool using_oneshot_fallback;
     adc_oneshot_unit_handle_t oneshot_handle;
     adc_driver_channel_t *channel_states;
@@ -315,36 +316,43 @@ esp_err_t adc_continuous_driver_read_sample(
         return ESP_OK;
     }
 
+    /* Drain everything the DMA has queued and average it. The controller
+     * produces samples far faster than the manager's cycle, so reading a single
+     * frame per cycle overflowed the pool and left data waiting in the ring. */
     uint8_t buffer[ADC_CONTINUOUS_FRAME_SIZE];
-    uint32_t attempts = 0U;
-    bool timeout_reported = false;
+    int64_t sum_voltage_mv[SOC_ADC_MAX_CHANNEL_NUM] = {0};
+    int64_t sum_raw[SOC_ADC_MAX_CHANNEL_NUM] = {0};
+    uint32_t sample_counts[SOC_ADC_MAX_CHANNEL_NUM] = {0};
 
-    while (attempts < 4U) {
+    for (uint32_t frame = 0U; frame < ADC_CONTINUOUS_FRAME_COUNT; ++frame) {
         uint32_t bytes_read = 0U;
         const esp_err_t result = adc_continuous_read(
-            context->handle, buffer, sizeof(buffer), &bytes_read, 100U);
+            context->handle, buffer, sizeof(buffer), &bytes_read,
+            frame == 0U ? 100U : 0U);
         if (result != ESP_OK) {
-            if (result != ESP_ERR_TIMEOUT || !timeout_reported) {
+            if (frame > 0U) break; /* backlog drained */
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us - context->last_error_log_us >= 5000000LL) {
+                context->last_error_log_us = now_us;
                 ESP_LOGW(ADC_CONTINUOUS_TAG,
                          "DMA read failed: %s (frames=%lu overflows=%lu last_frame=%lu)",
                          esp_err_to_name(result),
                          (unsigned long)context->isr_state->frames_produced,
                          (unsigned long)context->isr_state->pool_overflows,
                          (unsigned long)context->isr_state->last_frame_size);
-                timeout_reported = (result == ESP_ERR_TIMEOUT);
             }
             return result;
         }
 
-        int64_t sum_voltage_mv[SOC_ADC_MAX_CHANNEL_NUM] = {0};
-        int64_t sum_raw[SOC_ADC_MAX_CHANNEL_NUM] = {0};
-        uint32_t sample_counts[SOC_ADC_MAX_CHANNEL_NUM] = {0};
+        /* Each conversion result is SOC_ADC_DIGI_RESULT_BYTES long. Stepping by
+         * the 4-byte DMA unit skipped every second result, so two of the four
+         * channels were never seen. */
         for (uint32_t offset = 0U;
-             offset + SOC_ADC_DIGI_DATA_BYTES_PER_CONV <= bytes_read;
-             offset += SOC_ADC_DIGI_DATA_BYTES_PER_CONV) {
+             offset + SOC_ADC_DIGI_RESULT_BYTES <= bytes_read;
+             offset += SOC_ADC_DIGI_RESULT_BYTES) {
             const adc_digi_output_data_t *sample =
                 (const adc_digi_output_data_t *)(buffer + offset);
-            const uint8_t sample_channel = sample->type1.channel & 0x7U;
+            const uint8_t sample_channel = sample->type1.channel;
             if (sample_channel >= SOC_ADC_MAX_CHANNEL_NUM) {
                 continue;
             }
@@ -360,9 +368,9 @@ esp_err_t adc_continuous_driver_read_sample(
             if (sample_state->channel_state.is_calibrated &&
                 sample_state->channel_state.cali_handle != NULL) {
                 int voltage_mv = 0;
-                const esp_err_t conversion_result = adc_cali_raw_to_voltage(
-                    sample_state->channel_state.cali_handle, raw_value, &voltage_mv);
-                if (conversion_result != ESP_OK) {
+                if (adc_cali_raw_to_voltage(
+                        sample_state->channel_state.cali_handle,
+                        raw_value, &voltage_mv) != ESP_OK) {
                     continue;
                 }
                 sum_voltage_mv[sample_channel] += voltage_mv;
@@ -371,28 +379,28 @@ esp_err_t adc_continuous_driver_read_sample(
             }
             ++sample_counts[sample_channel];
         }
-        for (size_t i = 0U; i < context->channel_count; ++i) {
-            const uint8_t channel = context->channel_states[i].channel & 0x7U;
-            if (sample_counts[channel] == 0U) continue;
-            if (context->channel_states[i].channel_state.is_calibrated &&
-                context->channel_states[i].channel_state.cali_handle != NULL) {
-                context->cached_voltage[channel] =
-                    (float)sum_voltage_mv[channel] /
-                    ((float)sample_counts[channel] * 1000.0f);
-            } else {
-                context->cached_voltage[channel] =
-                    ((float)sum_raw[channel] / (float)sample_counts[channel]) *
-                    ADC_DRIVER_REFERENCE_VOLTAGE / ADC_DRIVER_RAW_FULL_SCALE;
-            }
-            context->cached_valid[channel] = true;
+    }
+
+    for (size_t i = 0U; i < context->channel_count; ++i) {
+        const uint8_t channel = context->channel_states[i].channel & 0x7U;
+        context->cached_valid[channel] = sample_counts[channel] != 0U;
+        if (sample_counts[channel] == 0U) continue;
+        if (context->channel_states[i].channel_state.is_calibrated &&
+            context->channel_states[i].channel_state.cali_handle != NULL) {
+            context->cached_voltage[channel] =
+                (float)sum_voltage_mv[channel] /
+                ((float)sample_counts[channel] * 1000.0f);
+        } else {
+            context->cached_voltage[channel] =
+                ((float)sum_raw[channel] / (float)sample_counts[channel]) *
+                ADC_DRIVER_REFERENCE_VOLTAGE / ADC_DRIVER_RAW_FULL_SCALE;
         }
-        if (requested_channel < SOC_ADC_MAX_CHANNEL_NUM &&
-            context->cached_valid[requested_channel]) {
-            *out_voltage = context->cached_voltage[requested_channel];
-            context->cached_valid[requested_channel] = false;
-            return ESP_OK;
-        }
-        ++attempts;
+    }
+    if (requested_channel < SOC_ADC_MAX_CHANNEL_NUM &&
+        context->cached_valid[requested_channel]) {
+        *out_voltage = context->cached_voltage[requested_channel];
+        context->cached_valid[requested_channel] = false;
+        return ESP_OK;
     }
     return ESP_ERR_INVALID_STATE;
 }
