@@ -100,6 +100,7 @@
 #include "server/websocket/websocket_server.h"
 #include "cloud/cloud_reporting.h"
 #include "system/inverter_errors.h"
+#include "adc/adc_manager.h"
 
 /* ── All original #defines─────────────────────────────── */
 #define WEATHER_API_KEY "YOUR_OPEN_WEATHER_API_KEY"
@@ -218,7 +219,6 @@ _Static_assert(sizeof(BATTERY_TYPE_KEY) <= 16U,
 #define OVER_UNDER_VOLTAGE_ERROR 0x02
 #define INVERTER_VOLTAGE_ERROR 0x03
 #define FAN_DISCONNECTED_ERROR 0x04
-#define SYSTEM_FAILURE_ERROR 0x05
 #define OVER_TEMPERATURE_ERROR 0x06
 #define OVERLOAD_ERROR 0x07
 #define CONSECUTIVE_ERROR_CODE 0x08
@@ -396,15 +396,15 @@ static const battery_profile_t battery_profiles[BATTERY_TYPE_COUNT] = {
         .is_sealed = false,
         .maintenance_interval_days = 30},
 
-    [BATTERY_AGM] = {.name_prefix = "AGM", .chemistry = BATTERY_CHEMISTRY_AGM, .depth_of_discharge_max = 0.70f, .bulk_charge_voltage_v = 14.4f, .float_charge_voltage_v = 13.6f, .equalization_voltage_v = 14.8f, .full_charge_voltage_v = 12.8f, .nominal_voltage_actual_v = 12.0f, .low_voltage_warning_v = 11.8f, .low_voltage_alarm_v = 11.3f, .cutoff_voltage_v = 10.8f, .cutoff_voltage_min_v = 10.5f, .recharge_voltage_v = 11.5f, .overvoltage_protection_v = 15.0f, .undervoltage_protection_v = 10.5f, .max_charge_current_per_100ah = 30.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 15.0f, .trickle_charge_current_per_100ah = 1.5f, .temp_coefficient = -0.025f, .operating_temp_min = -20.0f, .operating_temp_max = 50.0f, .charge_temp_min = -10.0f, .charge_temp_max = 50.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 50.0f, .bulk_charge_timeout_min = 360, .absorption_time_min = 120, .float_time_min = 1440, .equalization_time_min = 60, .equalization_interval_days = 90, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 4.0f, .cycle_life_rated = 800, .cycle_life_dod = 0.50f, .self_discharge_rate = 3.0f, .charge_termination_current_per_100ah = 1.5f, .charge_termination_voltage_v = 14.4f, .charge_termination_timeout = 360.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.90f, .discharge_efficiency = 0.95f, .requires_equalization = true, .is_sealed = true, .maintenance_interval_days = 90},
+    [BATTERY_AGM] = {.name_prefix = "AGM", .chemistry = BATTERY_CHEMISTRY_AGM, .depth_of_discharge_max = 0.70f, .bulk_charge_voltage_v = 14.4f, .float_charge_voltage_v = 13.6f, .equalization_voltage_v = 14.8f, .full_charge_voltage_v = 12.8f, .nominal_voltage_actual_v = 12.0f, .low_voltage_warning_v = 11.8f, .low_voltage_alarm_v = 11.3f, .cutoff_voltage_v = 10.8f, .cutoff_voltage_min_v = 10.5f, .recharge_voltage_v = 11.5f, .high_battery_voltage_v = 15.0f, .overvoltage_protection_v = 15.0f, .undervoltage_protection_v = 10.5f, .max_charge_current_per_100ah = 30.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 15.0f, .trickle_charge_current_per_100ah = 1.5f, .temp_coefficient = -0.025f, .operating_temp_min = -20.0f, .operating_temp_max = 50.0f, .charge_temp_min = -10.0f, .charge_temp_max = 50.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 50.0f, .bulk_charge_timeout_min = 360, .absorption_time_min = 120, .float_time_min = 1440, .equalization_time_min = 60, .equalization_interval_days = 90, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 4.0f, .cycle_life_rated = 800, .cycle_life_dod = 0.50f, .self_discharge_rate = 3.0f, .charge_termination_current_per_100ah = 1.5f, .charge_termination_voltage_v = 14.4f, .charge_termination_timeout = 360.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.90f, .discharge_efficiency = 0.95f, .requires_equalization = true, .is_sealed = true, .maintenance_interval_days = 90},
 
-    [BATTERY_GEL] = {.name_prefix = "GEL", .chemistry = BATTERY_CHEMISTRY_GEL, .depth_of_discharge_max = 0.80f, .bulk_charge_voltage_v = 14.1f, .float_charge_voltage_v = 13.5f, .equalization_voltage_v = 14.4f, .full_charge_voltage_v = 12.8f, .nominal_voltage_actual_v = 12.0f, .low_voltage_warning_v = 11.9f, .low_voltage_alarm_v = 11.5f, .cutoff_voltage_v = 11.0f, .cutoff_voltage_min_v = 10.5f, .recharge_voltage_v = 11.8f, .overvoltage_protection_v = 14.8f, .undervoltage_protection_v = 10.5f, .max_charge_current_per_100ah = 25.0f, .max_discharge_current_per_100ah = 80.0f, .recommended_charge_current_per_100ah = 12.0f, .trickle_charge_current_per_100ah = 1.2f, .temp_coefficient = -0.028f, .operating_temp_min = -20.0f, .operating_temp_max = 55.0f, .charge_temp_min = -10.0f, .charge_temp_max = 50.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 55.0f, .bulk_charge_timeout_min = 420, .absorption_time_min = 180, .float_time_min = 1440, .equalization_time_min = 90, .equalization_interval_days = 120, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 6.0f, .cycle_life_rated = 1200, .cycle_life_dod = 0.50f, .self_discharge_rate = 2.0f, .charge_termination_current_per_100ah = 1.2f, .charge_termination_voltage_v = 14.1f, .charge_termination_timeout = 420.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.88f, .discharge_efficiency = 0.93f, .requires_equalization = true, .is_sealed = true, .maintenance_interval_days = 120},
+    [BATTERY_GEL] = {.name_prefix = "GEL", .chemistry = BATTERY_CHEMISTRY_GEL, .depth_of_discharge_max = 0.80f, .bulk_charge_voltage_v = 14.1f, .float_charge_voltage_v = 13.5f, .equalization_voltage_v = 14.4f, .full_charge_voltage_v = 12.8f, .nominal_voltage_actual_v = 12.0f, .low_voltage_warning_v = 11.9f, .low_voltage_alarm_v = 11.5f, .cutoff_voltage_v = 11.0f, .cutoff_voltage_min_v = 10.5f, .recharge_voltage_v = 11.8f, .high_battery_voltage_v = 14.8f, .overvoltage_protection_v = 14.8f, .undervoltage_protection_v = 10.5f, .max_charge_current_per_100ah = 25.0f, .max_discharge_current_per_100ah = 80.0f, .recommended_charge_current_per_100ah = 12.0f, .trickle_charge_current_per_100ah = 1.2f, .temp_coefficient = -0.028f, .operating_temp_min = -20.0f, .operating_temp_max = 55.0f, .charge_temp_min = -10.0f, .charge_temp_max = 50.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 55.0f, .bulk_charge_timeout_min = 420, .absorption_time_min = 180, .float_time_min = 1440, .equalization_time_min = 90, .equalization_interval_days = 120, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 6.0f, .cycle_life_rated = 1200, .cycle_life_dod = 0.50f, .self_discharge_rate = 2.0f, .charge_termination_current_per_100ah = 1.2f, .charge_termination_voltage_v = 14.1f, .charge_termination_timeout = 420.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.88f, .discharge_efficiency = 0.93f, .requires_equalization = true, .is_sealed = true, .maintenance_interval_days = 120},
 
-    [BATTERY_LIFEPO4] = {.name_prefix = "LiFePO4", .chemistry = BATTERY_CHEMISTRY_LIFEPO4, .depth_of_discharge_max = 0.95f, .bulk_charge_voltage_v = 14.6f, .float_charge_voltage_v = 13.6f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 14.4f, .nominal_voltage_actual_v = 12.8f, .low_voltage_warning_v = 12.4f, .low_voltage_alarm_v = 12.0f, .cutoff_voltage_v = 11.0f, .cutoff_voltage_min_v = 10.0f, .recharge_voltage_v = 12.4f, .overvoltage_protection_v = 15.0f, .undervoltage_protection_v = 10.0f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 30.0f, .trickle_charge_current_per_100ah = 0.0f, .temp_coefficient = 0.0f, .operating_temp_min = -20.0f, .operating_temp_max = 60.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 60.0f, .bulk_charge_timeout_min = 240, .absorption_time_min = 60, .float_time_min = 0, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 15.0f, .cycle_life_rated = 3000, .cycle_life_dod = 0.80f, .self_discharge_rate = 3.0f, .charge_termination_current_per_100ah = 2.0f, .charge_termination_voltage_v = 14.4f, .charge_termination_timeout = 240.0f, .requires_balancing = true, .balance_start_voltage_v = 14.0f, .balance_voltage_delta_max = 50.0f, .has_bms = true, .requires_external_bms = false, .supports_temperature_comp = false, .charge_efficiency = 0.95f, .discharge_efficiency = 0.98f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0},
+    [BATTERY_LIFEPO4] = {.name_prefix = "LiFePO4", .chemistry = BATTERY_CHEMISTRY_LIFEPO4, .depth_of_discharge_max = 0.95f, .bulk_charge_voltage_v = 14.6f, .float_charge_voltage_v = 13.6f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 14.4f, .nominal_voltage_actual_v = 12.8f, .low_voltage_warning_v = 12.4f, .low_voltage_alarm_v = 12.0f, .cutoff_voltage_v = 11.0f, .cutoff_voltage_min_v = 10.0f, .recharge_voltage_v = 12.4f, .high_battery_voltage_v = 15.0f, .overvoltage_protection_v = 15.0f, .undervoltage_protection_v = 10.0f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 30.0f, .trickle_charge_current_per_100ah = 0.0f, .temp_coefficient = 0.0f, .operating_temp_min = -20.0f, .operating_temp_max = 60.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 60.0f, .bulk_charge_timeout_min = 240, .absorption_time_min = 60, .float_time_min = 0, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 98.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 15.0f, .cycle_life_rated = 3000, .cycle_life_dod = 0.80f, .self_discharge_rate = 3.0f, .charge_termination_current_per_100ah = 2.0f, .charge_termination_voltage_v = 14.4f, .charge_termination_timeout = 240.0f, .requires_balancing = true, .balance_start_voltage_v = 14.0f, .balance_voltage_delta_max = 50.0f, .has_bms = true, .requires_external_bms = false, .supports_temperature_comp = false, .charge_efficiency = 0.95f, .discharge_efficiency = 0.98f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0},
 
-    [BATTERY_LITHIUM_ION] = {.name_prefix = "Li-Ion", .chemistry = BATTERY_CHEMISTRY_LITHIUM_ION, .depth_of_discharge_max = 0.90f, .bulk_charge_voltage_v = 12.6f, .float_charge_voltage_v = 12.4f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 12.6f, .nominal_voltage_actual_v = 11.1f, .low_voltage_warning_v = 10.5f, .low_voltage_alarm_v = 10.0f, .cutoff_voltage_v = 9.0f, .cutoff_voltage_min_v = 8.4f, .recharge_voltage_v = 10.5f, .overvoltage_protection_v = 13.0f, .undervoltage_protection_v = 8.4f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 20.0f, .trickle_charge_current_per_100ah = 0.0f, .temp_coefficient = 0.0f, .operating_temp_min = -10.0f, .operating_temp_max = 50.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -10.0f, .discharge_temp_max = 50.0f, .bulk_charge_timeout_min = 180, .absorption_time_min = 30, .float_time_min = 0, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 99.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 25.0f, .cycle_life_rated = 1000, .cycle_life_dod = 0.80f, .self_discharge_rate = 5.0f, .charge_termination_current_per_100ah = 1.0f, .charge_termination_voltage_v = 12.6f, .charge_termination_timeout = 180.0f, .requires_balancing = true, .balance_start_voltage_v = 12.4f, .balance_voltage_delta_max = 30.0f, .has_bms = true, .requires_external_bms = false, .supports_temperature_comp = false, .charge_efficiency = 0.92f, .discharge_efficiency = 0.96f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0},
+    [BATTERY_LITHIUM_ION] = {.name_prefix = "Li-Ion", .chemistry = BATTERY_CHEMISTRY_LITHIUM_ION, .depth_of_discharge_max = 0.90f, .bulk_charge_voltage_v = 12.6f, .float_charge_voltage_v = 12.4f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 12.6f, .nominal_voltage_actual_v = 11.1f, .low_voltage_warning_v = 10.5f, .low_voltage_alarm_v = 10.0f, .cutoff_voltage_v = 9.0f, .cutoff_voltage_min_v = 8.4f, .recharge_voltage_v = 10.5f, .high_battery_voltage_v = 13.0f, .overvoltage_protection_v = 13.0f, .undervoltage_protection_v = 8.4f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 100.0f, .recommended_charge_current_per_100ah = 20.0f, .trickle_charge_current_per_100ah = 0.0f, .temp_coefficient = 0.0f, .operating_temp_min = -10.0f, .operating_temp_max = 50.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -10.0f, .discharge_temp_max = 50.0f, .bulk_charge_timeout_min = 180, .absorption_time_min = 30, .float_time_min = 0, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 99.0f, .soc_empty_threshold = 5.0f, .soc_low_warning = 20.0f, .internal_resistance_mohm_12v = 25.0f, .cycle_life_rated = 1000, .cycle_life_dod = 0.80f, .self_discharge_rate = 5.0f, .charge_termination_current_per_100ah = 1.0f, .charge_termination_voltage_v = 12.6f, .charge_termination_timeout = 180.0f, .requires_balancing = true, .balance_start_voltage_v = 12.4f, .balance_voltage_delta_max = 30.0f, .has_bms = true, .requires_external_bms = false, .supports_temperature_comp = false, .charge_efficiency = 0.92f, .discharge_efficiency = 0.96f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0},
 
-    [BATTERY_NIMH] = {.name_prefix = "NiMH", .chemistry = BATTERY_CHEMISTRY_NIMH, .depth_of_discharge_max = 0.90f, .bulk_charge_voltage_v = 16.8f, .float_charge_voltage_v = 14.4f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 16.0f, .nominal_voltage_actual_v = 14.4f, .low_voltage_warning_v = 12.0f, .low_voltage_alarm_v = 11.0f, .cutoff_voltage_v = 10.0f, .cutoff_voltage_min_v = 9.0f, .recharge_voltage_v = 12.0f, .overvoltage_protection_v = 17.5f, .undervoltage_protection_v = 9.0f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 200.0f, .recommended_charge_current_per_100ah = 10.0f, .trickle_charge_current_per_100ah = 1.0f, .temp_coefficient = -0.01f, .operating_temp_min = -20.0f, .operating_temp_max = 60.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 60.0f, .bulk_charge_timeout_min = 600, .absorption_time_min = 60, .float_time_min = 60, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 95.0f, .soc_empty_threshold = 10.0f, .soc_low_warning = 25.0f, .internal_resistance_mohm_12v = 100.0f, .cycle_life_rated = 500, .cycle_life_dod = 0.80f, .self_discharge_rate = 30.0f, .charge_termination_current_per_100ah = 0.5f, .charge_termination_voltage_v = 16.8f, .charge_termination_timeout = 600.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.70f, .discharge_efficiency = 0.85f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0}};
+    [BATTERY_NIMH] = {.name_prefix = "NiMH", .chemistry = BATTERY_CHEMISTRY_NIMH, .depth_of_discharge_max = 0.90f, .bulk_charge_voltage_v = 16.8f, .float_charge_voltage_v = 14.4f, .equalization_voltage_v = 0.0f, .full_charge_voltage_v = 16.0f, .nominal_voltage_actual_v = 14.4f, .low_voltage_warning_v = 12.0f, .low_voltage_alarm_v = 11.0f, .cutoff_voltage_v = 10.0f, .cutoff_voltage_min_v = 9.0f, .recharge_voltage_v = 12.0f, .high_battery_voltage_v = 17.5f, .overvoltage_protection_v = 17.5f, .undervoltage_protection_v = 9.0f, .max_charge_current_per_100ah = 50.0f, .max_discharge_current_per_100ah = 200.0f, .recommended_charge_current_per_100ah = 10.0f, .trickle_charge_current_per_100ah = 1.0f, .temp_coefficient = -0.01f, .operating_temp_min = -20.0f, .operating_temp_max = 60.0f, .charge_temp_min = 0.0f, .charge_temp_max = 45.0f, .discharge_temp_min = -20.0f, .discharge_temp_max = 60.0f, .bulk_charge_timeout_min = 600, .absorption_time_min = 60, .float_time_min = 60, .equalization_time_min = 0, .equalization_interval_days = 0, .soc_full_threshold = 95.0f, .soc_empty_threshold = 10.0f, .soc_low_warning = 25.0f, .internal_resistance_mohm_12v = 100.0f, .cycle_life_rated = 500, .cycle_life_dod = 0.80f, .self_discharge_rate = 30.0f, .charge_termination_current_per_100ah = 0.5f, .charge_termination_voltage_v = 16.8f, .charge_termination_timeout = 600.0f, .requires_balancing = false, .balance_start_voltage_v = 0.0f, .balance_voltage_delta_max = 0.0f, .has_bms = false, .requires_external_bms = false, .supports_temperature_comp = true, .charge_efficiency = 0.70f, .discharge_efficiency = 0.85f, .requires_equalization = false, .is_sealed = true, .maintenance_interval_days = 0}};
 
 /**
  * @brief Generate a battery profile for a specific voltage system and capacity
@@ -1234,6 +1234,7 @@ static void apply_utc_offset(float v);
 static void apply_set_time_hour(float v);
 static void apply_set_time_minute(float v);
 static void sync_battery_protection_thresholds(void);
+static float battery_overvoltage_limit_v(const battery_profile_t *p);
 static void sync_battery_estimator_configuration(void);
 static void sync_battery_voltage_state(void);
 static inline float clamp_float(float value, float min, float max);
@@ -1308,7 +1309,7 @@ void handle_critical_error(); // centralized error handling
 bool battery_save_configuration(battery_type_t type, voltage_system_t voltage_sys, uint16_t capacity_ah);
 void battery_print_profile(const battery_profile_t *profile);
 bool battery_load_profile(battery_profile_t *profile);
-void log_error_to_nvs(uint8_t error_code);
+void log_error_to_nvs(uint16_t error_code);
 void perform_system_restart(bool factory_reset);
 // deep sleep function
 void enable_brownout();
@@ -3219,7 +3220,8 @@ void power_task(void *arg)
         else
         {
             if (!(sys_state.error.error_flags &
-                  (ERR_OVER_TEMP | ERR_OVERLOAD | ERR_LOW_BAT | ERR_HIGH_BAT)))
+                  (ERR_OVER_TEMP | ERR_OVERLOAD | ERR_LOW_BAT | ERR_HIGH_BAT |
+                   ERR_BATTERY_VOLTAGE)))
             {
                 new_relay_state = false; // Use inverter (no errors)
             }
@@ -3340,7 +3342,7 @@ void update_led_status()
     // Error LEDs
 
     // Temperature or Fan Failure Error LED (Yellow/Orange)
-    if (sys_state.error.error_flags & (ERR_OVER_TEMP | ERR_FAN_FAIL))
+    if (sys_state.error.error_flags & (ERR_OVER_TEMP | ERR_FAN_FAIL | ERR_SYSTEM_FAILURE))
     {
         blink_led(LED_ERROR, 200, 200, 2); // Blink twice: Temp or Fan error
     }
@@ -3350,7 +3352,7 @@ void update_led_status()
     }
 
     // Battery Voltage Error LED (Blue)
-    if (sys_state.error.error_flags & (ERR_LOW_BAT | ERR_HIGH_BAT))
+    if (sys_state.error.error_flags & (ERR_LOW_BAT | ERR_HIGH_BAT | ERR_BATTERY_VOLTAGE))
     {
         blink_led(LED_ERROR, 200, 200, 2); // Blink twice: Battery error
     }
@@ -3361,7 +3363,7 @@ void update_led_status()
 
     // Optional: Blinking or flashing logic for critical errors
     // E.g., if temperature is too high, blink TEMP LED
-    if (sys_state.error.error_flags & (ERR_OVER_TEMP | ERR_FAN_FAIL))
+    if (sys_state.error.error_flags & (ERR_OVER_TEMP | ERR_FAN_FAIL | ERR_SYSTEM_FAILURE))
     {
         static uint32_t last_blink_time = 0;
         if ((xTaskGetTickCount() - last_blink_time) > pdMS_TO_TICKS(500))
@@ -3962,7 +3964,7 @@ void inverter_emergency_disable(const char *reason)
     sys_state.output_enabled = false;
     sys_state.inverter.inverter_active = false;
     sys_state.inverter.inverter_state = INVERTER_FAULT;
-    sys_state.error.error_flags |= SYSTEM_FAILURE_ERROR | ERR_BATTERY_VOLTAGE;
+    sys_state.error.error_flags |= ERR_SYSTEM_FAILURE | ERR_BATTERY_VOLTAGE;
     led_set_inverter_active(false);
     fault_log_add(FAULT_SEV_CRITICAL, FAULT_SRC_PROTECTION_BATTERY,
                   sys_state.inverter.battery.voltage,
@@ -4017,7 +4019,7 @@ void inverter_power_on(void)
         sys_state.inverter.inverter_state = INVERTER_FAULT;
         sys_state.inverter.inverter_active = false;
         led_set_inverter_active(false);
-        sys_state.error.error_flags |= SYSTEM_FAILURE_ERROR;
+        sys_state.error.error_flags |= ERR_SYSTEM_FAILURE;
         set_last_start_error(INVERTER_START_ERROR_RELAY,
                              "Power relay control failed");
         inverter_show_last_start_error();
@@ -4081,7 +4083,7 @@ void shutdown_inverter(void)
     sys_state.inverter.inverter_active = false;
     led_set_inverter_active(false);
     sys_state.menu_state = MENU_NONE;
-    sys_state.error.error_flags &= ~SYSTEM_FAILURE_ERROR;
+    sys_state.error.error_flags &= ~ERR_SYSTEM_FAILURE;
     go_to_main_screen();
     ESP_LOGI(INV_TAG, "Inverter powered off");
 }
@@ -4214,13 +4216,22 @@ static void sync_battery_voltage_state(void)
     sys_state.battery_cutoff = sys_state.battery_profile.cutoff_voltage_v;
 }
 
+/* A limit above the ADC's full scale can never trip, so a saturated reading
+ * counts as over-voltage (this affects NiMH). */
+static float battery_overvoltage_limit_v(const battery_profile_t *p)
+{
+    return fminf(p->overvoltage_protection_v,
+                 adc_manager_battery_saturation_v((float)p->nominal_voltage));
+}
+
 static void sync_battery_protection_thresholds(void)
 {
     const battery_profile_t *p = &sys_state.battery_profile;
+    const float overvoltage_v = battery_overvoltage_limit_v(p);
     protection_thresholds_t t = {
-        .warning_high = p->high_battery_voltage_v,
-        .derate_high = p->high_battery_voltage_v,
-        .fault_high = p->overvoltage_protection_v,
+        .warning_high = fminf(p->high_battery_voltage_v, overvoltage_v),
+        .derate_high = fminf(p->high_battery_voltage_v, overvoltage_v),
+        .fault_high = overvoltage_v,
         .hysteresis_high = 0.5f,
         .warning_low = p->low_voltage_warning_v,
         .derate_low = p->low_voltage_alarm_v,
@@ -4896,7 +4907,8 @@ bool check_safety_conditions(void)
      * Add real checks here once those sensors exist. */
 
     // Check overvoltage
-    if (measured_voltage > battery->overvoltage_protection_v)
+    const float overvoltage_v = battery_overvoltage_limit_v(battery);
+    if (measured_voltage > overvoltage_v)
     {
         printf("❌ OVERVOLTAGE! %.2fV > %.2fV\n",
                measured_voltage, battery->overvoltage_protection_v);
@@ -6212,15 +6224,15 @@ void log_all_error_flags(uint32_t flags)
     if (flags & ERR_OVERLOAD)
         ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_OVERLOAD (0x02)");
     if (flags & ERR_BATTERY_VOLTAGE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_BATTERY_VOLTAGE (0x03)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_BATTERY_VOLTAGE (0x100)");
     if (flags & ERR_LOW_BAT)
         ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_LOW_BAT (0x04)");
     if (flags & ERR_UNDER_VOLTAGE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_UNDER_VOLTAGE (0x05)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_UNDER_VOLTAGE (0x200)");
     if (flags & ERR_OVER_VOLTAGE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_OVER_VOLTAGE (0x06)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_OVER_VOLTAGE (0x400)");
     if (flags & ERR_INVERTER_VOLTAGE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_INVERTER_VOLTAGE (0x07)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_INVERTER_VOLTAGE (0x800)");
     if (flags & ERR_AC_FAULT)
         ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_AC_FAULT (0x08)");
     if (flags & ERR_FAN_FAIL)
@@ -6232,9 +6244,9 @@ void log_all_error_flags(uint32_t flags)
     if (flags & ERR_SHORT_CIRCUIT)
         ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_SHORT_CIRCUIT (0x80)");
     if (flags & ERR_SYSTEM_FAILURE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_SYSTEM_FAILURE (0x90)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_SYSTEM_FAILURE (0x1000)");
     if (flags & ERR_OVER_UNDER_VOLTAGE)
-        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_OVER_UNDER_VOLTAGE (0x50)");
+        ESP_LOGW("ERROR_FLAGS", "  ✓ ERR_OVER_UNDER_VOLTAGE (0x2000)");
 }
 
 // ================== UNIFIED MENU INPUT HANDLER ==================
@@ -6949,7 +6961,7 @@ void lcd_set_brightness(uint8_t brightness)
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LCD_BACKLIGHT_LEDC_CHANNEL);
 }
 
-static bool is_valid_error_code(uint8_t error)
+static bool is_valid_error_code(uint32_t error)
 {
     switch ((system_errors_t)error)
     {
@@ -7219,7 +7231,7 @@ bool init_watchdog(bool enable_task_wdt, bool panic_on_hang)
     return task_watchdog_init(enable_task_wdt, panic_on_hang);
 }
 
-void log_error_to_nvs(uint8_t error_code)
+void log_error_to_nvs(uint16_t error_code)
 {
     nvs_handle_t nvs_handler;
     esp_err_t err = storage_nvs_open(NVS_NS_SYSTEM, NVS_READWRITE, &nvs_handler); // Use default NVS
@@ -7237,7 +7249,11 @@ void log_error_to_nvs(uint8_t error_code)
         char key[15];
         snprintf(key, sizeof(key), "err_%04lu", error_count % 1000);
         if (err == ESP_OK)
-            err = nvs_set_u8(nvs_handler, key, error_code);
+        {
+            /* Entries written by older firmware are 8-bit. */
+            (void)nvs_erase_key(nvs_handler, key);
+            err = nvs_set_u16(nvs_handler, key, error_code);
+        }
 
         if (err == ESP_OK)
             err = nvs_set_u32(nvs_handler, "count", error_count + 1U);
@@ -7302,9 +7318,9 @@ void error_handler(void)
     static bool fan_fail_started = false;
 
     // Get the actual flags value to display
-    uint8_t flags = sys_state.error.error_flags;
+    const uint32_t flags = sys_state.error.error_flags;
     char code_str[16];
-    snprintf(code_str, 16, "Code: 0x%02X    ", flags);
+    snprintf(code_str, 16, "Code: 0x%04X  ", (unsigned)flags);
 
     bool error_found = false;
     for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)

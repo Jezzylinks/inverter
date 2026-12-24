@@ -148,23 +148,24 @@ extern "C"
         uint8_t selected_index;
     } display_status_t;
 
+    /* Bit flags: every value must be a single, unique bit. */
     typedef enum
     {
         ERR_NONE = 0x00,
         ERR_OVER_TEMP = 0x01,
         ERR_OVERLOAD = 0x02,
-        ERR_BATTERY_VOLTAGE = 0x03,
+        ERR_BATTERY_VOLTAGE = 0x0100,
         ERR_LOW_BAT = 0x04,
-        ERR_UNDER_VOLTAGE = 0x05,
-        ERR_OVER_VOLTAGE = 0x06,
-        ERR_INVERTER_VOLTAGE = 0x07,
+        ERR_UNDER_VOLTAGE = 0x0200,
+        ERR_OVER_VOLTAGE = 0x0400,
+        ERR_INVERTER_VOLTAGE = 0x0800,
         ERR_AC_FAULT = 0x08,
         ERR_FAN_FAIL = 0x10,
         ERR_EEPROM = 0x20,
         ERR_HIGH_BAT = 0x40,
         ERR_SHORT_CIRCUIT = 0x80,
-        ERR_SYSTEM_FAILURE = 0x90,
-        ERR_OVER_UNDER_VOLTAGE = 0x50,
+        ERR_SYSTEM_FAILURE = 0x1000,
+        ERR_OVER_UNDER_VOLTAGE = 0x2000,
         ERR_COUNT
     } system_errors_t;
 
