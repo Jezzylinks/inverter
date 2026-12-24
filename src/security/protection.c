@@ -201,8 +201,11 @@ static void battery_error_handler(
         return;
     }
 
-    if (value <
-        sys_state.battery_profile.cutoff_voltage_v)
+    /* Decide the side against the over-voltage band: a low battery recovering
+     * inside the low hysteresis band is above cutoff but is not "high". */
+    const protection_thresholds_t *t =
+        &s_thresholds[PROT_QUANTITY_BATTERY_VOLTAGE];
+    if (value < t->fault_high - t->hysteresis_high)
     {
         sys_state.error.error_flags |= ERR_LOW_BAT;
 
@@ -358,6 +361,15 @@ protection_action_t protection_update(protection_quantity_t q,
         system_event_post_protection(q,
                                      action,
                                      value);
+    }
+    else if (next == PROT_STAGE_FAULT && q != PROT_QUANTITY_AC_VOLTAGE)
+    {
+        /* check_protections() clears the flags before every pass, so a fault
+         * that persists must be reported again or it vanishes after one cycle.
+         * AC voltage is excluded on purpose: its ADC scaling cannot produce
+         * mains voltages yet, so its under-voltage fault is always latched and
+         * re-asserting it would block the inverter permanently. */
+        protection_update_error_flags(q, next, value);
     }
 
     xSemaphoreGive(s_mutex);

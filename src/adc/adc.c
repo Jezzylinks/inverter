@@ -1,6 +1,7 @@
 #include "adc/adc.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #define ADC_DRIVER_TAG "ADC_DRIVER"
 
@@ -78,6 +79,11 @@ bool adc_calibration_init(adc_unit_t unit, adc_channel_t channel, adc_atten_t at
             .unit_id = unit,
             .atten = atten,
             .bitwidth = ADC_BITWIDTH_DEFAULT,
+#if CONFIG_IDF_TARGET_ESP32
+            /* Required by ESP-IDF when the chip has no eFuse calibration;
+             * ignored otherwise. */
+            .default_vref = ADC_DEFAULT_VREF_MV,
+#endif
         };
 
         ret = adc_cali_create_scheme_line_fitting(&cali_config, &handle);
@@ -125,6 +131,18 @@ bool adc_calibration_init(adc_unit_t unit, adc_channel_t channel, adc_atten_t at
     return false;
 }
 
+bool adc_calibration_is_factory(void)
+{
+#if CONFIG_IDF_TARGET_ESP32
+    adc_cali_line_fitting_efuse_val_t source =
+        ADC_CALI_LINE_FITTING_EFUSE_VAL_DEFAULT_VREF;
+    return adc_cali_scheme_line_fitting_check_efuse(&source) == ESP_OK &&
+           source != ADC_CALI_LINE_FITTING_EFUSE_VAL_DEFAULT_VREF;
+#else
+    return true;
+#endif
+}
+
 void adc_calibration_deinit(adc_cali_handle_t handle)
 {
     if (handle == NULL)
@@ -166,60 +184,52 @@ esp_err_t adc_read_with_multisampling(adc_oneshot_unit_handle_t handle,
     int32_t sum_raw = 0;
     int32_t sum_voltage = 0;
     uint8_t valid_samples = 0;
+    esp_err_t last_error = ESP_OK;
+    const bool use_calibration = is_calibrated && cali_handle != NULL;
 
+    /* No per-sample logging: this runs hundreds of times a second and a slow
+     * console would stall acquisition. */
     for (uint8_t i = 0; i < samples; i++)
     {
         int raw_value = 0;
+        int voltage_mv = 0;
         esp_err_t ret = adc_oneshot_read(handle, channel, &raw_value);
-
+        if (ret == ESP_OK && use_calibration)
+        {
+            ret = adc_cali_raw_to_voltage(cali_handle, raw_value, &voltage_mv);
+        }
         if (ret != ESP_OK)
         {
-            ESP_LOGW(ADC_DRIVER_TAG, "ADC read failed for channel %d: %s", channel, esp_err_to_name(ret));
+            last_error = ret;
             continue;
         }
-
-        if (is_calibrated && cali_handle != NULL)
-        {
-            int voltage_mv = 0;
-            ret = adc_cali_raw_to_voltage(cali_handle, raw_value, &voltage_mv);
-            if (ret == ESP_OK)
-            {
-                sum_voltage += voltage_mv;
-                valid_samples++;
-            }
-            else
-            {
-                ESP_LOGW(ADC_DRIVER_TAG, "Calibration conversion failed: %s", esp_err_to_name(ret));
-            }
-        }
-        else
-        {
-            ESP_LOGI(ADC_DRIVER_TAG, "Raw ADC value for channel %d: %d", channel, raw_value);
-            sum_raw += raw_value;
-            valid_samples++;
-        }
+        sum_raw += raw_value;
+        sum_voltage += voltage_mv;
+        valid_samples++;
     }
 
     if (valid_samples == 0)
     {
-        ESP_LOGE(ADC_DRIVER_TAG, "No valid samples obtained for channel %d", channel);
+        static int64_t s_last_log_us;
+        const int64_t now_us = esp_timer_get_time();
+        if (s_last_log_us == 0 || now_us - s_last_log_us >= 5000000LL)
+        {
+            s_last_log_us = now_us;
+            ESP_LOGE(ADC_DRIVER_TAG, "No valid samples for channel %d: %s",
+                     channel, esp_err_to_name(last_error));
+        }
         return ESP_ERR_INVALID_STATE;
     }
 
-    // Calculate average and convert to volts
-    if (is_calibrated && cali_handle != NULL)
+    if (use_calibration)
     {
-        // Use calibrated voltage in millivolts, convert to volts
-        *out_voltage = (float)(sum_voltage / valid_samples) / 1000.0f;
+        *out_voltage = (float)sum_voltage / (float)valid_samples / 1000.0f;
     }
     else
     {
-        // Fallback: approximate conversion without calibration
-        // Use the configured reference voltage and raw-count full scale.
-        int avg_raw = sum_raw / valid_samples;
-        *out_voltage = (float)avg_raw * ADC_DRIVER_REFERENCE_VOLTAGE /
-                        ADC_DRIVER_RAW_FULL_SCALE;
-        ESP_LOGW(ADC_DRIVER_TAG, "Using uncalibrated ADC reading for channel %d", channel);
+        /* Fallback: approximate conversion without calibration. */
+        *out_voltage = (float)sum_raw / (float)valid_samples *
+                       ADC_DRIVER_REFERENCE_VOLTAGE / ADC_DRIVER_RAW_FULL_SCALE;
     }
 
     return ESP_OK;

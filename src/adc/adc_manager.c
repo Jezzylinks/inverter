@@ -39,11 +39,7 @@
 #define ADC_TASK_PRIORITY 5U
 #define ADC_MANAGER_DRIVER_TAG "ADC_INIT"
 
-#define LOW_BATTERY_VOLTAGE_THRESHOLD 10.5f
-#define UNDER_VOLTAGE_THRESHOLD 160.0f
-#define OVER_VOLTAGE_THRESHOLD 260.0f
-#define BATTERY_VOLTAGE_THRESHOLD 12.0f
-#define INVERTER_OUTPUT_VOLTAGE_THRESHOLD 220.0f
+#define ADC_STATS_PERIOD_MS 60000U
 
 #define R1_BATTERY_VOLTAGE 56000.0f
 #define R2_BATTERY_VOLTAGE 15000.0f
@@ -84,10 +80,6 @@ typedef struct
     adc_channel_t channel;
     adc_channel_id_t channel_id;
     float *target_value;
-    float threshold_low;
-    float threshold_high;
-    bool has_high_threshold;
-    uint32_t error_flag;
     const char *name;
     float voltage_divider_ratio;
 } adc_channel_config_t;
@@ -97,6 +89,7 @@ extern void check_protections(void);
 extern void inverter_emergency_disable(const char *reason);
 extern const char *get_error_string(uint32_t flags);
 
+static bool s_factory_calibration;
 static battery_filter_t battery_voltage_filter;
 static adc_manager_state_t adc_manager_state = ADC_MANAGER_STATE_RESET;
 static portMUX_TYPE adc_manager_state_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -110,34 +103,21 @@ static const adc_channel_config_t adc_manager_channel_configs[] = {
     {.channel = ADC1_CHANNEL_LOW_BATTERY,
      .channel_id = CHANNEL_ID_LOW_BATTERY,
      .target_value = &sys_state.inverter.low_bat_egs002_signal,
-     .threshold_low = LOW_BATTERY_VOLTAGE_THRESHOLD,
-     .has_high_threshold = false,
-     .error_flag = ERR_LOW_BAT,
      .name = "Low Battery",
      .voltage_divider_ratio = LOW_BATTERY_DIVIDER_RATIO},
     {.channel = ADC1_CHANNEL_OVER_UNDER_VOLTAGE,
      .channel_id = CHANNEL_ID_OVER_UNDER_VOLTAGE,
      .target_value = &sys_state.inverter.over_under_voltage,
-     .threshold_low = UNDER_VOLTAGE_THRESHOLD,
-     .threshold_high = OVER_VOLTAGE_THRESHOLD,
-     .has_high_threshold = true,
-     .error_flag = ERR_AC_FAULT,
      .name = "AC Voltage",
      .voltage_divider_ratio = AC_VOLTAGE_DIVIDER_RATIO},
     {.channel = ADC1_CHANNEL_BATTERY_VOLTAGE,
      .channel_id = CHANNEL_ID_BATTERY_VOLTAGE,
      .target_value = &sys_state.inverter.battery.voltage,
-     .threshold_low = BATTERY_VOLTAGE_THRESHOLD,
-     .has_high_threshold = false,
-     .error_flag = ERR_BATTERY_VOLTAGE,
      .name = "Battery Voltage",
      .voltage_divider_ratio = BATTERY_VOLTAGE_DIVIDER_RATIO},
     {.channel = ADC1_CHANNEL_OUTPUT_VOLTAGE,
      .channel_id = CHANNEL_ID_INVERTER_OUTPUT_VOLTAGE,
      .target_value = &sys_state.inverter.output_voltage,
-     .threshold_low = INVERTER_OUTPUT_VOLTAGE_THRESHOLD,
-     .has_high_threshold = false,
-     .error_flag = ERR_INVERTER_VOLTAGE,
      .name = "Inverter Voltage",
      .voltage_divider_ratio = INVERTER_VOLTAGE_DIVIDER_RATIO},
 };
@@ -315,10 +295,6 @@ static void adc_signal_failed(const char *reason)
 static void snapshot_update(uint32_t timestamp_ms, bool ready)
 {
     adc_manager_snapshot_t snapshot = {
-        .low_battery_voltage = sys_state.inverter.low_bat_egs002_signal,
-        .ac_voltage = sys_state.inverter.over_under_voltage,
-        .battery_voltage = sys_state.inverter.battery.voltage,
-        .output_voltage = sys_state.inverter.output_voltage,
         .sequence = s_snapshot.sequence + 1U,
         .timestamp_ms = timestamp_ms,
         .required_data_valid = ready,
@@ -335,6 +311,16 @@ static void snapshot_update(uint32_t timestamp_ms, bool ready)
                                     (uint32_t)(timestamp_ms - snapshot.channel[i].timestamp_ms) <=
                                         TELEMETRY_STALE_TIMEOUT_MS;
     }
+    /* Publish measured values only. The sys_state fields are also written by
+     * menus and setpoints (output voltage), so they are not a measurement. */
+    snapshot.low_battery_voltage =
+        adc_manager_measurements[CHANNEL_ID_LOW_BATTERY].voltage;
+    snapshot.ac_voltage =
+        adc_manager_measurements[CHANNEL_ID_OVER_UNDER_VOLTAGE].voltage;
+    snapshot.battery_voltage =
+        adc_manager_measurements[CHANNEL_ID_BATTERY_VOLTAGE].voltage;
+    snapshot.output_voltage =
+        adc_manager_measurements[CHANNEL_ID_INVERTER_OUTPUT_VOLTAGE].voltage;
     snapshot.driver_status = adc_driver_status;
     snapshot.driver_state = adc_driver_status.driver_state;
     snapshot.driver_degraded = adc_driver_status.driver_state == ADC_DRIVER_FALLBACK;
@@ -357,32 +343,29 @@ static bool process_adc_reading(const adc_channel_config_t *config,
         (uint32_t)(esp_timer_get_time() / 1000ULL);
     const telemetry_channel_t health_channel =
         health_channel_for_adc(config->channel_id);
+    const bool calibrated = driver_channel->channel_state.is_calibrated &&
+                            s_factory_calibration;
     if (read_result != ESP_OK)
     {
         measurement_record_read_error(config->channel_id, sample_time_ms,
-                                      driver_channel->channel_state.is_calibrated);
+                                      calibrated);
         telemetry_health_record_invalid(health_channel, sample_time_ms);
         return false;
     }
     if (config->voltage_divider_ratio <= 0.0f || !isfinite(adc_voltage))
     {
         telemetry_health_record_invalid(health_channel, sample_time_ms);
-        ESP_LOGE(ADC_MANAGER_DRIVER_TAG, "%s has invalid ADC conversion", config->name);
+        measurement_record_read_error(config->channel_id, sample_time_ms,
+                                      calibrated);
         return false;
     }
 
     const bool saturated = adc_voltage >= (ADC_MEASURED_MAX * 0.995f);
     adc_voltage = map_adc_to_full_range(adc_voltage);
     float actual_voltage = adc_voltage * config->voltage_divider_ratio;
-    float threshold_low = config->threshold_low;
     if (config->channel_id == CHANNEL_ID_BATTERY_VOLTAGE)
     {
         actual_voltage *= selected_battery_voltage_multiplier();
-        threshold_low = sys_state.battery_profile.cutoff_voltage_v;
-        if (threshold_low <= 0.0f)
-        {
-            threshold_low = config->threshold_low * selected_battery_voltage_multiplier();
-        }
         battery_filter_update(&battery_voltage_filter, actual_voltage);
     }
 
@@ -406,29 +389,19 @@ static bool process_adc_reading(const adc_channel_config_t *config,
     *(config->target_value) = actual_voltage;
     measurement_record(config->channel_id, actual_voltage,
                        ADC_MULTISAMPLING_COUNT, sample_time_ms,
-                       telemetry_valid, driver_channel->channel_state.is_calibrated,
+                       telemetry_valid, calibrated,
                        saturated);
 
-    const bool error_detected = config->has_high_threshold
-                                    ? (actual_voltage < threshold_low ||
-                                       actual_voltage > config->threshold_high)
-                                    : (actual_voltage < threshold_low);
-    if (error_detected)
-    {
-        sys_state.error.error_flags |= config->error_flag;
-    }
-    else
-    {
-        sys_state.error.error_flags &= ~config->error_flag;
-    }
+    /* Fault flags are owned by the protection engine (check_protections()),
+     * which rebuilds them every pass. Setting them here only exposed other
+     * tasks to short-lived false faults, e.g. "inverter voltage low" while the
+     * inverter is off. */
     return telemetry_valid;
 }
 
 static void update_snapshot_and_state(uint32_t sample_time_ms,
                                        bool telemetry_ready)
 {
-    sys_state.adc_data_valid = telemetry_ready;
-    sys_state.inverter.adc_data_valid = telemetry_ready;
     snapshot_update(sample_time_ms, telemetry_ready);
 
     const float battery_soc = clamp_float(
@@ -568,7 +541,7 @@ static void adc_task_body(void)
         ADC1_CHANNEL_BATTERY_VOLTAGE,
         ADC1_CHANNEL_OUTPUT_VOLTAGE,
     };
-    const bool init_result = adc_driver_init(
+    const esp_err_t init_result = adc_driver_init(
         channels, ADC_CONFIG_COUNT, adc_driver_channels, &adc_driver_context);
     if (init_result != ESP_OK)
     {
@@ -582,19 +555,32 @@ static void adc_task_body(void)
     adc_manager_state = ADC_MANAGER_STATE_RUNNING;
     taskEXIT_CRITICAL(&adc_manager_state_lock);
     driver_status_refresh();
+    s_factory_calibration = adc_calibration_is_factory();
     ESP_LOGI(ADC_MANAGER_DRIVER_TAG, "ADC %s driver initialized",
              adc_driver_get_name());
+    if (!s_factory_calibration)
+    {
+        ESP_LOGW(ADC_MANAGER_DRIVER_TAG,
+                 "No eFuse ADC calibration; readings use the nominal %d mV reference",
+                 ADC_DEFAULT_VREF_MV);
+    }
 
     bool telemetry_shutdown_latched = false;
     uint8_t sample_count = 0U;
     bool readiness_reported = false;
     bool startup_failure_reported = false;
+    bool telemetry_lost = false;
     const uint32_t startup_started_ms =
         (uint32_t)(esp_timer_get_time() / 1000ULL);
+    uint32_t stats_started_ms = startup_started_ms;
+    uint32_t stats_cycles = 0U;
+    uint32_t stats_max_cycle_ms = 0U;
 
     while (true)
     {
         task_watchdog_feed();
+        const uint32_t cycle_started_ms =
+            (uint32_t)(esp_timer_get_time() / 1000ULL);
         for (size_t i = 0U; i < ADC_CONFIG_COUNT; ++i)
         {
             (void)process_adc_reading(&adc_manager_channel_configs[i], &adc_driver_channels[i]);
@@ -605,6 +591,21 @@ static void adc_task_body(void)
             (uint32_t)(esp_timer_get_time() / 1000ULL);
         const bool telemetry_ready = telemetry_health_required_ready(
             sample_time_ms, TELEMETRY_STALE_TIMEOUT_MS);
+
+        /* Readiness needs this many consecutive good cycles, not one. */
+        if (!readiness_reported)
+        {
+            if (!telemetry_ready)
+            {
+                sample_count = 0U;
+            }
+            else if (sample_count < ADC_MULTISAMPLING_COUNT)
+            {
+                ++sample_count;
+                ESP_LOGI(ADC_MANAGER_DRIVER_TAG, "ADC warmup: %u/%u",
+                         sample_count, ADC_MULTISAMPLING_COUNT);
+            }
+        }
 
         /* A driver can initialize successfully yet return timeouts forever.
          * That is not a normal running state during startup: it must publish a
@@ -619,38 +620,32 @@ static void adc_task_body(void)
             adc_signal_failed("required telemetry did not become valid/fresh during startup deadline");
         }
 
-        if (telemetry_ready && sample_count < ADC_MULTISAMPLING_COUNT)
-        {
-            sys_state.error.error_flags = 0U;
-            ++sample_count;
-            ESP_LOGI(ADC_MANAGER_DRIVER_TAG, "ADC warmup: %u/%u",
-                     sample_count, ADC_MULTISAMPLING_COUNT);
-        }
-
-        if (telemetry_ready && !readiness_reported)
+        const bool becoming_ready = !readiness_reported &&
+                                    sample_count >= ADC_MULTISAMPLING_COUNT;
+        if (becoming_ready)
         {
             readiness_reported = true;
-            taskENTER_CRITICAL(&adc_manager_state_lock);
-            adc_manager_state = ADC_MANAGER_STATE_READY;
-            taskEXIT_CRITICAL(&adc_manager_state_lock);
-            sys_state.adc_ready = true;
-            if (sys_event_group != NULL)
-            {
-                xEventGroupSetBits(sys_event_group, APP_EVENT_ADC_READY);
-            }
-            ESP_LOGI(ADC_MANAGER_DRIVER_TAG,
-                     "ADC ready: required telemetry is valid and fresh");
         }
 
-        if (telemetry_ready)
+        /* Set before the protections run, so they see this cycle's state. */
+        const bool data_valid = telemetry_ready && readiness_reported;
+        sys_state.adc_data_valid = data_valid;
+        sys_state.inverter.adc_data_valid = data_valid;
+
+        if (data_valid)
         {
             telemetry_shutdown_latched = false;
+            if (telemetry_lost)
+            {
+                telemetry_lost = false;
+                ESP_LOGI(ADC_MANAGER_DRIVER_TAG, "Recovery completed");
+            }
             if (sys_event_group != NULL)
             {
                 xEventGroupSetBits(sys_event_group, EVT_ADC_VALID);
             }
         }
-        else
+        else if (!telemetry_ready)
         {
             sys_state.adc_ready = readiness_reported;
             if (sys_event_group != NULL)
@@ -665,21 +660,60 @@ static void adc_task_body(void)
                 telemetry_shutdown_latched = true;
                 inverter_emergency_disable("required ADC telemetry invalid or stale");
             }
+            /* Log the transition once, not on every 20 ms cycle. */
+            if (readiness_reported && !telemetry_lost)
+            {
+                telemetry_lost = true;
+                ESP_LOGW(ADC_MANAGER_DRIVER_TAG,
+                         "Invalid or stale measurement: required telemetry lost");
+            }
         }
 
-        if (telemetry_ready && sample_count >= ADC_MULTISAMPLING_COUNT)
+        if (data_valid)
         {
             check_protections();
         }
-        update_snapshot_and_state(sample_time_ms, telemetry_ready);
+        update_snapshot_and_state(sample_time_ms, data_valid);
 
-        if (readiness_reported && sample_count >= ADC_MULTISAMPLING_COUNT &&
-            !sys_state.inverter.adc_data_valid)
+        /* Published after the first snapshot, so consumers woken by ADC_READY
+         * find it populated. */
+        if (becoming_ready)
         {
-            /* The data has gone stale after a prior successful boot. The event
-             * remains a historical boot completion marker, while the snapshot
-             * and interlock flags immediately report the unsafe condition. */
-            ESP_LOGW(ADC_MANAGER_DRIVER_TAG, "ADC telemetry lost freshness");
+            taskENTER_CRITICAL(&adc_manager_state_lock);
+            adc_manager_state = ADC_MANAGER_STATE_READY;
+            taskEXIT_CRITICAL(&adc_manager_state_lock);
+            sys_state.adc_ready = true;
+            if (sys_event_group != NULL)
+            {
+                xEventGroupSetBits(sys_event_group, APP_EVENT_ADC_READY);
+            }
+            ESP_LOGI(ADC_MANAGER_DRIVER_TAG,
+                     "ADC ready: required telemetry is valid and fresh");
+        }
+
+        ++stats_cycles;
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        if (now_ms - cycle_started_ms > stats_max_cycle_ms)
+        {
+            stats_max_cycle_ms = now_ms - cycle_started_ms;
+        }
+        if (now_ms - stats_started_ms >= ADC_STATS_PERIOD_MS)
+        {
+            adc_driver_status_t status;
+            (void)adc_manager_get_driver_status(&status);
+            ESP_LOGI(ADC_MANAGER_DRIVER_TAG,
+                     "Stats: %.1f cycles/s, max cycle %lu ms, ok=%d, read_errors=%lu, "
+                     "invalid=%lu, saturated=%lu, overflows=%lu, last_ok %lu ms ago",
+                     (float)stats_cycles * 1000.0f / (float)(now_ms - stats_started_ms),
+                     (unsigned long)stats_max_cycle_ms, (int)data_valid,
+                     (unsigned long)status.read_errors,
+                     (unsigned long)status.invalid_samples,
+                     (unsigned long)status.saturated_samples,
+                     (unsigned long)status.pool_overflows,
+                     (unsigned long)(now_ms - status.last_success_ms));
+            stats_started_ms = now_ms;
+            stats_cycles = 0U;
+            stats_max_cycle_ms = 0U;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -755,9 +789,21 @@ esp_err_t adc_manager_get_snapshot(adc_manager_snapshot_t *out)
     {
         return ESP_ERR_INVALID_ARG;
     }
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
     taskENTER_CRITICAL(&adc_manager_state_lock);
     *out = s_snapshot;
     taskEXIT_CRITICAL(&adc_manager_state_lock);
+    /* Freshness is judged when read, so a stalled acquisition task cannot keep
+     * serving a snapshot that still calls itself fresh. A timestamp newer than
+     * now_ms (published between the two statements) is fresh. */
+    if ((int32_t)(now_ms - out->timestamp_ms) > (int32_t)TELEMETRY_STALE_TIMEOUT_MS)
+    {
+        out->fresh = false;
+        for (size_t i = 0U; i < ADC_MANAGER_CHANNEL_COUNT; ++i)
+        {
+            out->channel[i].fresh = false;
+        }
+    }
     return ESP_OK;
 }
 
