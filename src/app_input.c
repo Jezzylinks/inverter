@@ -1461,10 +1461,9 @@ void handle_enter_menu_button_event(button_event_info_t *event_info,
             selected = sys_lcd.wifi_scan.selected_index;
             count = sys_lcd.wifi_scan.count;
             LCD_UNLOCK();
-            if (stage == LCD_WIFI_SCAN_SCANNING)
+            if (stage == LCD_WIFI_SCAN_SCANNING && count == 0U)
             {
-                /* ENTER stops the worker/lower-level scan. The worker then
-                 * publishes the latest valid results and resets selection to 0. */
+                /* Nothing to select yet: ENTER only stops the scan. */
                 (void)app_services_wifi_scan_cancel();
             }
             else if (stage == LCD_WIFI_SCAN_FAILED || count == 0U)
@@ -1473,8 +1472,8 @@ void handle_enter_menu_button_event(button_event_info_t *event_info,
             }
             else
             {
-                /* One selection is enough: open networks connect directly,
-                 * secured networks move directly to password entry. */
+                /* One selection is enough, also while the list is still live:
+                 * open networks connect, secured networks ask for a password. */
                 (void)app_services_wifi_connect_selected(selected);
             }
         }

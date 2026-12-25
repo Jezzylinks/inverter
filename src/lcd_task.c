@@ -1329,10 +1329,12 @@ static void draw_wifi_scan(const lcd_wifi_scan_data_t *d)
             {
                 snprintf(rows[1], LCD_LINE_SIZE, "SEARCHING...     ");
                 snprintf(rows[2], LCD_LINE_SIZE, "PLEASE WAIT      ");
+                rows[3][0] = '\0';
             }
             else
             {
-                for (uint8_t line = 0U; line < 2U; ++line)
+                /* 3 rows, matching the scroll window in handle_wifi_scan_move(). */
+                for (uint8_t line = 0U; line < 3U; ++line)
                 {
                     const uint8_t idx = d->top_index + line;
                     if (idx < d->count)
@@ -1347,7 +1349,6 @@ static void draw_wifi_scan(const lcd_wifi_scan_data_t *d)
                     }
                 }
             }
-            rows[3][0] = '\0';
         }
         else if (d->stage == LCD_WIFI_SCAN_FAILED)
         {

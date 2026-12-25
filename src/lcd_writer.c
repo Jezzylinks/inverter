@@ -505,6 +505,10 @@ void lcd_update_wifi_scan_results(uint8_t count,
     LCD_LOCK();
     lcd_wifi_scan_data_t *w = &sys_lcd.wifi_scan;
     const uint8_t n = count < LCD_WIFI_MAX_AP ? count : LCD_WIFI_MAX_AP;
+    char highlighted[LCD_WIFI_SSID_MAX_LEN + 1U] = {0};
+    if (w->selected_index < w->count) {
+        memcpy(highlighted, w->ssid[w->selected_index], sizeof(highlighted));
+    }
     w->count = n;
     w->spinner_frame = spinner_frame;
     w->stage = LCD_WIFI_SCAN_SCANNING;
@@ -518,6 +522,14 @@ void lcd_update_wifi_scan_results(uint8_t count,
         w->channel[i] = channel ? channel[i] : 0U;
         w->authmode[i] = authmode ? authmode[i] : 0U;
     }
+    /* Results are re-sorted by signal on every pass; keep the cursor on the
+     * same network rather than the same row. */
+    for (uint8_t i = 0U; highlighted[0] != '\0' && i < n; ++i) {
+        if (strcmp(w->ssid[i], highlighted) == 0) {
+            w->selected_index = i;
+            break;
+        }
+    }
     if (n == 0U) {
         w->top_index = 0U;
     } else {
@@ -530,6 +542,17 @@ void lcd_update_wifi_scan_results(uint8_t count,
     }
     LCD_UNLOCK();
     lcd_request_refresh();
+}
+
+void lcd_finish_wifi_scan(void)
+{
+    LCD_LOCK();
+    if (sys_lcd.wifi_scan.stage == LCD_WIFI_SCAN_SCANNING) {
+        sys_lcd.wifi_scan.stage = LCD_WIFI_SCAN_COMPLETE;
+    }
+    LCD_UNLOCK();
+    /* No forced redraw: a queued pick may replace this screen at once, and
+     * the LCD task's periodic refresh covers the other cases. */
 }
 
 void lcd_update_wifi_scan_spinner(uint8_t spinner_frame)

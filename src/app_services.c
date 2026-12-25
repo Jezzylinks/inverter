@@ -119,6 +119,17 @@ static bool s_ota_check_cancel_requested;
 static bool s_ota_cancel_confirmation_pending;
 static bool s_wifi_scan_active;
 static bool s_wifi_scan_cancel_requested;
+
+/* A network picked from the live list while the scan worker still runs. The
+ * worker acts on it once the scan has ended. Guarded by s_services_mutex. */
+typedef struct
+{
+    char ssid[LCD_WIFI_SSID_MAX_LEN + 1U];
+    int8_t rssi;
+    uint8_t authmode;
+} app_wifi_selection_t;
+static app_wifi_selection_t s_wifi_selection;
+static bool s_wifi_selection_pending;
 static char s_manifest_url[APP_OTA_MANIFEST_URL_MAX];
 static app_ota_status_t s_ota_status;
 
@@ -263,9 +274,24 @@ static bool app_wifi_scan_cancel_requested(void)
     return cancel;
 }
 
-static void app_wifi_scan_task(void *parameter)
+static bool app_wifi_selection_is_pending(void)
 {
-    (void)parameter;
+    bool pending = false;
+    if (s_services_mutex != NULL)
+    {
+        xSemaphoreTake(s_services_mutex, portMAX_DELAY);
+        pending = s_wifi_selection_pending;
+        xSemaphoreGive(s_services_mutex);
+    }
+    return pending;
+}
+
+static esp_err_t app_wifi_act_on_selection(const app_wifi_selection_t *selection);
+
+/* Kept out of the task function so the scan buffers are off the stack before
+ * the task goes on to connect. */
+static __attribute__((noinline)) void app_wifi_run_scan(void)
+{
     const TickType_t started = xTaskGetTickCount();
     const TickType_t duration = pdMS_TO_TICKS(APP_WIFI_SCAN_DURATION_MS);
     uint8_t spinner = 0U;
@@ -284,6 +310,11 @@ static void app_wifi_scan_task(void *parameter)
         uint16_t count = WIFI_MAX_SCAN_RESULTS;
         const esp_err_t err = wifi_scan_start_records(records, &count);
         last_scan_error = err;
+        if (app_wifi_selection_is_pending())
+        {
+            /* Keep the list the user picked from. */
+            break;
+        }
         if (err == ESP_OK)
         {
             const uint8_t visible = count > LCD_WIFI_MAX_AP ? LCD_WIFI_MAX_AP : (uint8_t)count;
@@ -320,7 +351,7 @@ static void app_wifi_scan_task(void *parameter)
     LCD_LOCK();
     keep_scan_screen = sys_lcd.screen == LCD_SCREEN_WIFI_SCAN;
     LCD_UNLOCK();
-    if (keep_scan_screen)
+    if (keep_scan_screen && !app_wifi_selection_is_pending())
     {
         if (!had_successful_scan && !app_wifi_scan_cancel_requested() &&
             last_scan_error != ESP_OK)
@@ -334,12 +365,51 @@ static void app_wifi_scan_task(void *parameter)
             lcd_show_wifi_scan(last_count, ssids, rssi, channel, authmode, 0U, 0U);
         }
     }
+    /* Also when another screen is showing, so that returning to the list
+     * never finds a spinner for a scan that has already ended. */
+    lcd_finish_wifi_scan();
+}
 
+static void app_wifi_scan_task(void *parameter)
+{
+    (void)parameter;
+    app_wifi_run_scan();
+
+    /* Taking the selection and releasing the scan must be one step: a pick
+     * made in between would otherwise be queued and never acted on. */
+    app_wifi_selection_t selection = {0};
     xSemaphoreTake(s_services_mutex, portMAX_DELAY);
-    s_wifi_scan_active = false;
-    s_wifi_scan_cancel_requested = false;
-    s_wifi_scan_task = NULL;
+    const bool selected = s_wifi_selection_pending;
+    if (selected)
+    {
+        selection = s_wifi_selection;
+    }
+    else
+    {
+        s_wifi_scan_active = false;
+        s_wifi_scan_cancel_requested = false;
+        s_wifi_scan_task = NULL;
+    }
     xSemaphoreGive(s_services_mutex);
+
+    if (selected)
+    {
+        LCD_LOCK();
+        const bool list_still_shown = sys_lcd.screen == LCD_SCREEN_WIFI_SCAN;
+        LCD_UNLOCK();
+        /* The scan stays marked active here, so a repeated ENTER is ignored. */
+        if (list_still_shown)
+        {
+            (void)app_wifi_act_on_selection(&selection);
+        }
+
+        xSemaphoreTake(s_services_mutex, portMAX_DELAY);
+        s_wifi_selection_pending = false;
+        s_wifi_scan_active = false;
+        s_wifi_scan_cancel_requested = false;
+        s_wifi_scan_task = NULL;
+        xSemaphoreGive(s_services_mutex);
+    }
     vTaskDelete(NULL);
 }
 
@@ -2919,6 +2989,7 @@ esp_err_t app_services_wifi_scan(void)
     }
     s_wifi_scan_active = true;
     s_wifi_scan_cancel_requested = false;
+    s_wifi_selection_pending = false;
     xSemaphoreGive(s_services_mutex);
 
     lcd_show_wifi_scan_start();
@@ -2948,6 +3019,8 @@ esp_err_t app_services_wifi_scan_cancel(void)
     if (active)
     {
         s_wifi_scan_cancel_requested = true;
+        /* Leaving the list (Back, Wi-Fi off) also abandons a queued pick. */
+        s_wifi_selection_pending = false;
     }
     xSemaphoreGive(s_services_mutex);
 
@@ -3063,6 +3136,15 @@ static esp_err_t app_services_wifi_connect_network_with_authmode(
     if (same_active_config &&
         wifi_controller_get_state() == WIFI_CONTROLLER_CONNECTING)
     {
+        /* No second request, but the selection must still show progress. */
+        if (s_services_mutex != NULL)
+        {
+            xSemaphoreTake(s_services_mutex, portMAX_DELAY);
+            s_wifi_connection_uses_auth = password[0] != '\0';
+            xSemaphoreGive(s_services_mutex);
+        }
+        app_wifi_begin_operation(APP_WIFI_OPERATION_CONNECT_SAVED, ssid, rssi);
+        lcd_show_wifi_connecting(ssid, rssi);
         return ESP_OK;
     }
 
@@ -3100,7 +3182,12 @@ static esp_err_t app_services_wifi_connect_network_with_authmode(
     wifi_credentials_t credentials = {0};
     strncpy(credentials.ssid, ssid, sizeof(credentials.ssid) - 1U);
     strncpy(credentials.password, password, sizeof(credentials.password) - 1U);
-    (void)wifi_storage_save_credentials(&credentials);
+    const esp_err_t save_err = wifi_storage_save_credentials(&credentials);
+    if (save_err != ESP_OK)
+    {
+        ESP_LOGW(APP_SERVICES_TAG, "Credentials for SSID='%s' were not saved: %s",
+                 ssid, esp_err_to_name(save_err));
+    }
 
     if (s_services_mutex != NULL)
     {
@@ -3119,25 +3206,41 @@ static esp_err_t app_services_wifi_connect_network_with_authmode(
     return err;
 }
 
+static esp_err_t app_wifi_act_on_selection(const app_wifi_selection_t *selection)
+{
+    if ((wifi_auth_mode_t)selection->authmode == WIFI_AUTH_OPEN)
+    {
+        return app_services_wifi_connect_network_with_authmode(
+            selection->ssid, "", selection->rssi, WIFI_AUTH_OPEN);
+    }
+
+    lcd_show_wifi_password(selection->ssid, selection->rssi, selection->authmode);
+    return ESP_ERR_INVALID_STATE;
+}
+
 esp_err_t app_services_wifi_connect_selected(uint8_t selected_index)
 {
-    char ssid[LCD_WIFI_SSID_MAX_LEN + 1U] = {0};
-    int8_t selected_rssi = -127;
-    uint8_t authmode = (uint8_t)WIFI_AUTH_OPEN;
+    app_wifi_selection_t selection = {
+        .rssi = -127,
+        .authmode = (uint8_t)WIFI_AUTH_OPEN,
+    };
     LCD_LOCK();
     if (sys_lcd.screen == LCD_SCREEN_WIFI_NETWORK_DETAILS)
     {
-        strncpy(ssid, sys_lcd.wifi_network_detail.ssid, sizeof(ssid) - 1U);
-        selected_rssi = sys_lcd.wifi_network_detail.rssi;
-        authmode = sys_lcd.wifi_network_detail.authmode;
+        strncpy(selection.ssid, sys_lcd.wifi_network_detail.ssid,
+                sizeof(selection.ssid) - 1U);
+        selection.rssi = sys_lcd.wifi_network_detail.rssi;
+        selection.authmode = sys_lcd.wifi_network_detail.authmode;
     }
     else if (sys_lcd.screen == LCD_SCREEN_WIFI_SCAN &&
-             sys_lcd.wifi_scan.stage == LCD_WIFI_SCAN_COMPLETE &&
+             sys_lcd.wifi_scan.stage != LCD_WIFI_SCAN_FAILED &&
              selected_index < sys_lcd.wifi_scan.count)
     {
-        strncpy(ssid, sys_lcd.wifi_scan.ssid[selected_index], sizeof(ssid) - 1U);
-        selected_rssi = sys_lcd.wifi_scan.rssi[selected_index];
-        authmode = sys_lcd.wifi_scan.authmode[selected_index];
+        /* Copy what is on screen now: a live refresh may reorder the list. */
+        strncpy(selection.ssid, sys_lcd.wifi_scan.ssid[selected_index],
+                sizeof(selection.ssid) - 1U);
+        selection.rssi = sys_lcd.wifi_scan.rssi[selected_index];
+        selection.authmode = sys_lcd.wifi_scan.authmode[selected_index];
     }
     else
     {
@@ -3146,14 +3249,46 @@ esp_err_t app_services_wifi_connect_selected(uint8_t selected_index)
     }
     LCD_UNLOCK();
 
-    if ((wifi_auth_mode_t)authmode == WIFI_AUTH_OPEN)
+    if (selection.ssid[0] == '\0')
     {
-        return app_services_wifi_connect_network_with_authmode(
-            ssid, "", selected_rssi, WIFI_AUTH_OPEN);
+        lcd_flash_message("Hidden Network", "No SSID to join", 1400U);
+        return ESP_ERR_INVALID_ARG;
     }
 
-    lcd_show_wifi_password(ssid, selected_rssi, authmode);
-    return ESP_ERR_INVALID_STATE;
+    bool scan_running = false;
+    bool queued = false;
+    if (s_services_mutex != NULL)
+    {
+        xSemaphoreTake(s_services_mutex, portMAX_DELAY);
+        scan_running = s_wifi_scan_active;
+        if (scan_running && !s_wifi_selection_pending)
+        {
+            s_wifi_selection = selection;
+            s_wifi_selection_pending = true;
+            s_wifi_scan_cancel_requested = true;
+            queued = true;
+        }
+        xSemaphoreGive(s_services_mutex);
+    }
+
+    if (scan_running)
+    {
+        /* Never connect over a running scan, and never block the button task
+         * waiting for it: the scan worker finishes the selection. */
+        if (queued)
+        {
+            const esp_err_t err = wifi_scan_cancel();
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+            {
+                ESP_LOGW(APP_SERVICES_TAG,
+                         "Scan stop failed (%s); selection waits for the scan to end",
+                         esp_err_to_name(err));
+            }
+        }
+        return ESP_OK;
+    }
+
+    return app_wifi_act_on_selection(&selection);
 }
 
 esp_err_t app_services_wifi_submit_password(void)

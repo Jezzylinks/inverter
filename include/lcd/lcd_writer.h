@@ -139,6 +139,7 @@ void lcd_update_wifi_scan_results(uint8_t count,
                                   const uint8_t authmode[],
                                   uint8_t spinner_frame);
 void lcd_update_wifi_scan_spinner(uint8_t spinner_frame);
+void lcd_finish_wifi_scan(void); /* stops the spinner, keeps the list */
 void lcd_show_wifi_scan(uint8_t count,
                         const char ssids[][LCD_WIFI_SSID_MAX_LEN + 1U],
                         const int8_t rssi[], const uint8_t channel[],
