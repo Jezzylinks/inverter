@@ -101,6 +101,10 @@ esp_err_t adc_manager_get_driver_status(adc_driver_status_t *out);
 esp_err_t adc_manager_get_measurement(adc_manager_channel_t channel,
                                        adc_manager_measurement_t *out);
 
+/** Battery voltage at which the ADC reading is saturated, for a nominal
+ *  system voltage. No reading can be meaningfully higher. */
+float adc_manager_battery_saturation_v(float nominal_voltage);
+
 /** Compatibility task entry point retained for existing integrations. */
 void adc_task(void *arg);
 

@@ -128,6 +128,7 @@ static const adc_channel_config_t adc_manager_channel_configs[] = {
 #define ADC_MEASURED_MAX 3.12f
 #define ADC_TARGET_MIN 0.0f
 #define ADC_TARGET_MAX 3.3f
+#define ADC_SATURATION_FRACTION 0.995f
 
 static float clamp_float(float value, float minimum, float maximum)
 {
@@ -156,6 +157,14 @@ static float map_adc_to_full_range(float adc_voltage)
             (ADC_MEASURED_MAX - ADC_MEASURED_MIN)) *
                (ADC_TARGET_MAX - ADC_TARGET_MIN) +
            ADC_TARGET_MIN;
+}
+
+float adc_manager_battery_saturation_v(float nominal_voltage)
+{
+    const float multiplier =
+        (nominal_voltage < 11.0f ? 12.0f : nominal_voltage) / 12.0f;
+    return map_adc_to_full_range(ADC_MEASURED_MAX * ADC_SATURATION_FRACTION) *
+           BATTERY_VOLTAGE_DIVIDER_RATIO * multiplier;
 }
 
 static float selected_battery_voltage_multiplier(void)
@@ -360,7 +369,7 @@ static bool process_adc_reading(const adc_channel_config_t *config,
         return false;
     }
 
-    const bool saturated = adc_voltage >= (ADC_MEASURED_MAX * 0.995f);
+    const bool saturated = adc_voltage >= (ADC_MEASURED_MAX * ADC_SATURATION_FRACTION);
     adc_voltage = map_adc_to_full_range(adc_voltage);
     float actual_voltage = adc_voltage * config->voltage_divider_ratio;
     if (config->channel_id == CHANNEL_ID_BATTERY_VOLTAGE)
