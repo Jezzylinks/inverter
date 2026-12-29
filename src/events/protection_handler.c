@@ -2,6 +2,7 @@
 // events/protection_handler.c (or add to event_dispatcher.c)
 
 #include "events/event_dispatcher.h"
+#include "events/fault_log.h"
 #include "security/protection.h"
 #include "system/system_state.h"
 #include "utility/led.h"
@@ -13,7 +14,8 @@
 
 extern system_state_t sys_state;
 extern void shutdown_inverter(void);
-extern void inverter_emergency_disable(const char *reason);
+extern void inverter_emergency_disable(fault_source_t source, float value,
+                                       const char *reason);
 extern void lcd_flash_info(const char *line1, const char *line2, uint32_t duration_ms);
 extern void inverter_set_current_limit(float amps);
 
@@ -83,7 +85,8 @@ static void handle_battery_voltage(const system_event_t *evt)
 
     case EVENT_ACTION_SHUTDOWN:
         show_protection_fault(evt);
-        inverter_emergency_disable("battery protection fault");
+        inverter_emergency_disable(FAULT_SRC_PROTECTION_BATTERY, evt->value,
+                                   "battery protection fault");
         break;
 
     case EVENT_ACTION_RECOVERED:
@@ -107,7 +110,8 @@ static void handle_temperature(const system_event_t *evt)
 
     case EVENT_ACTION_SHUTDOWN:
         show_protection_fault(evt);
-        inverter_emergency_disable("temperature protection fault");
+        inverter_emergency_disable(FAULT_SRC_PROTECTION_TEMPERATURE, evt->value,
+                                   "temperature protection fault");
         break;
 
     case EVENT_ACTION_RECOVERED:
@@ -126,7 +130,8 @@ static void handle_output_current(const system_event_t *evt)
     if (evt->action == EVENT_ACTION_SHUTDOWN)
     {
         show_protection_fault(evt);
-        inverter_emergency_disable("output current protection fault");
+        inverter_emergency_disable(FAULT_SRC_PROTECTION_CURRENT, evt->value,
+                                   "output current protection fault");
     }
     else if (evt->action == EVENT_ACTION_RECOVERED &&
              sys_lcd.screen == LCD_SCREEN_FAULT)
@@ -140,7 +145,8 @@ static void handle_ac_voltage(const system_event_t *evt)
     if (evt->action == EVENT_ACTION_SHUTDOWN)
     {
         show_protection_fault(evt);
-        inverter_emergency_disable("AC voltage protection fault");
+        inverter_emergency_disable(FAULT_SRC_PROTECTION_AC_VOLTAGE, evt->value,
+                                   "AC voltage protection fault");
     }
     else if (evt->action == EVENT_ACTION_RECOVERED &&
              sys_lcd.screen == LCD_SCREEN_FAULT)

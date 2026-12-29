@@ -151,6 +151,12 @@ static void security_cleanup_failed_init(void)
     memset(&s_sec, 0, sizeof(s_sec));
 }
 
+static bool pin_is_default(const uint8_t pin[SECURITY_PIN_LEN])
+{
+    const uint8_t default_pin[SECURITY_PIN_LEN] = SECURITY_DEFAULT_PIN;
+    return secure_equal(pin, default_pin, SECURITY_PIN_LEN);
+}
+
 /* Deliberate one-time migration: the requested factory PIN is 0000, but older
  * firmware may already have a different hash in NVS. There is no way to
  * reverse a salted hash to identify that old PIN. Reset it once, mark the
@@ -285,9 +291,18 @@ esp_err_t security_init(void)
         return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
     }
 
+    /* The stored flag is not enough: "Reset PIN" used to clear it while
+     * putting 0000 back. Check what the hash actually holds. */
+    const uint8_t default_pin[SECURITY_PIN_LEN] = SECURITY_DEFAULT_PIN;
+    uint8_t default_hash[HASH_LEN] = {0};
+    const bool holds_default =
+        compute_hash(default_pin, stored_salt, default_hash) == ESP_OK &&
+        secure_equal(default_hash, stored_hash, HASH_LEN);
+
+    secure_zero(default_hash, sizeof(default_hash));
     secure_zero(stored_hash, sizeof(stored_hash));
     secure_zero(stored_salt, sizeof(stored_salt));
-    s_sec.force_change = force_change != 0U;
+    s_sec.force_change = force_change != 0U || holds_default;
     s_sec.initialized = true;
     return ESP_OK;
 }
@@ -378,14 +393,15 @@ esp_err_t security_set_pin(const uint8_t new_pin[SECURITY_PIN_LEN])
     if (!s_sec.initialized || !pin_is_valid(new_pin)) {
         return ESP_ERR_INVALID_ARG;
     }
-    const esp_err_t err = persist_pin(new_pin, false);
+    const bool is_default = pin_is_default(new_pin);
+    const esp_err_t err = persist_pin(new_pin, is_default);
     if (err != ESP_OK) {
         return err;
     }
     if (xSemaphoreTake(s_sec.mutex, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    s_sec.force_change = false;
+    s_sec.force_change = is_default;
     memset(s_sec.attempts, 0, sizeof(s_sec.attempts));
     memset(s_sec.lockout_until_ms, 0, sizeof(s_sec.lockout_until_ms));
     xSemaphoreGive(s_sec.mutex);
@@ -430,6 +446,11 @@ bool security_is_locked_out(void)
 int64_t security_lockout_remaining_ms(void)
 {
     return security_lockout_remaining_ms_for_scope(SECURITY_LOCKOUT_GENERAL);
+}
+
+bool security_is_ready(void)
+{
+    return s_sec.initialized;
 }
 
 bool security_pin_change_required(void)

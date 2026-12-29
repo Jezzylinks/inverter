@@ -37,6 +37,7 @@
     faults: { events: [], diagnostics: null, available: false },
     uptimeAt: 0, uptimeBase: 0,
     lastTelemetryAt: 0,
+    lastDeviceAt: 0,
     samples: [],
     range: store.get('vonix.range', '15m'),
     clock24: store.get('vonix.clock24', '1') === '1',
@@ -152,10 +153,18 @@
   }
 
   /* ----------------------------- rendering ----------------------------- */
+  /* The firmware pushes device data every second while its sensors are valid. */
+  const STALE_AFTER_MS = 10000;
   function liveState() {
     if (navigator.onLine === false) return ['bad', 'No network', 'Reconnect to the inverter Wi-Fi'];
     if (state.authNeeded) return ['warn', 'PIN required', 'Unlock to see live data'];
     if (!state.apiOk) return ['bad', 'Offline', 'Device unreachable'];
+    if (state.socketOk) {
+      const invalid = state.inverter.telemetry_valid === false;
+      const age = state.lastDeviceAt ? Date.now() - state.lastDeviceAt : 0;
+      if (invalid) return ['warn', 'Stale · sensor data invalid', 'The inverter reports unreliable readings'];
+      if (age > STALE_AFTER_MS) return ['warn', 'Stale · no new data', `Last update: ${Math.round(age / 1000)}s ago`];
+    }
     if (state.socketOk) return ['good', 'Live', `Last update: ${Math.max(0, Math.round((Date.now() - (state.lastTelemetryAt || Date.now())) / 1000))}s ago`];
     return ['warn', 'Connecting', state.socketRetry > 0 ? 'Live updates reconnecting…' : 'Opening live updates'];
   }
@@ -801,6 +810,7 @@
   }
   function onDeviceSocket(d) {
     const valid = d.telemetry_valid !== false;
+    state.lastDeviceAt = Date.now();
     state.status = { ...(state.status || {}), inverter_state: d.inverter_state ?? (state.status || {}).inverter_state, output_enabled: d.output_enabled, operating_mode: d.operating_mode, fault_flags: d.fault_flags, power_control: d.power_control || (state.status || {}).power_control };
     state.inverter = { ...state.inverter, state: d.inverter_state, voltage: valid ? d.output_voltage : null, telemetry_valid: valid, operating_mode: d.operating_mode };
     state.battery = { ...state.battery, voltage: valid ? d.battery_voltage : null, state_of_charge: valid ? d.battery_soc : null, telemetry_valid: valid,

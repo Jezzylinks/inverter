@@ -264,9 +264,10 @@ void app_main(void)
     {
 
         ESP_LOGE(APP_TAG, "Security initialization failed — panel PIN "
-                          "protection unavailable; inverter will continue "
-                          "without access control");
-        sys_state.security.enabled = false;
+                          "protection unavailable; the panel stays usable and "
+                          "remote control is disabled");
+        /* Do not clear sys_state.security.enabled here: it is a saved user
+         * setting, so a one-off failure would switch security off for good. */
     }
     fault_log_init();
     nvs_print_stats();

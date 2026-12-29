@@ -331,7 +331,7 @@ class FirmwareContracts(unittest.TestCase):
     def test_post_result_propagates_completion_on_pass_and_failure(self):
         text = Path(__file__).parents[1].joinpath("src", "main.c").read_text()
         result_writer = re.search(
-            r"static void post_show_result_and_notify\(.*?\n}\nvoid app_main",
+            r"static void post_show_result_and_notify\(.*?\n}\n",
             text,
             re.DOTALL,
         )
@@ -582,8 +582,9 @@ class FirmwareContracts(unittest.TestCase):
         root = Path(__file__).parents[1]
         html = root.joinpath("data", "index.html").read_text()
         js = root.joinpath("data", "assets", "app.js").read_text()
-        self.assertIn("Battery · estimated SOC", html)
-        self.assertIn("socText === '—' ? socText", js)
+        self.assertIn('data-k="bat.est"', html)
+        self.assertIn("Firmware estimate", html)
+        self.assertIn("show('bat.est', soc !== null)", js)
 
     def test_api_does_not_claim_unmeasured_frequency_temperature_or_load_percent(self):
         root = Path(__file__).parents[1]
@@ -603,15 +604,13 @@ class FirmwareContracts(unittest.TestCase):
         self.assertIn('"last_reset_reason"', source)
         self.assertIn('"last_battery_voltage"', source)
 
-    def test_dashboard_suppresses_redundant_success_toasts_for_operations(self):
+    def test_dashboard_operations_report_failures_without_disconnect_toast(self):
         root = Path(__file__).parents[1]
         source = root.joinpath("data", "assets", "app.js").read_text()
-        ota = source[source.index("async function otaAction"):source.index("function bind()")]
-        self.assertNotIn("toast(result.message", ota)
-        self.assertNotIn("log(result.message", ota)
-        self.assertIn("OTA progress/result is already represented", ota)
+        ota = source[source.index("async function otaAction"):source.index("function startOtaCheckPolling")]
+        self.assertIn("result.success === false", ota)
+        self.assertIn("toast(e.message, 'error')", ota)
         self.assertNotIn("toast('Wi‑Fi disconnected'", source)
-        self.assertNotIn("toast('MQTT settings saved'", source)
 
 
     def test_dashboard_assets_are_registered_and_present(self):
@@ -651,36 +650,79 @@ class FirmwareContracts(unittest.TestCase):
         root = Path(__file__).parents[1]
         html = root.joinpath("data", "index.html").read_text()
         js = root.joinpath("data", "assets", "app.js").read_text()
-        self.assertIn('id="faultDiagnostics"', html)
+        self.assertIn('data-k="fault.diag"', html)
         self.assertIn("last_reset_reason", js)
         self.assertIn("last_fault_flags", js)
         self.assertIn("last_battery_voltage", js)
 
 
-    def test_dashboard_separates_api_live_updates_and_telemetry_freshness(self):
+    def test_dashboard_live_indicator_separates_link_auth_and_stale_data(self):
         root = Path(__file__).parents[1]
         html = root.joinpath("data", "index.html").read_text()
         js = root.joinpath("data", "assets", "app.js").read_text()
-        self.assertIn('id="apiHealth"', html)
-        self.assertIn('id="liveHealth"', html)
-        self.assertIn('id="telemetryHealth"', html)
-        self.assertIn("refreshHealthStrip", js)
-        self.assertIn("Stale ·", js)
-        self.assertIn("Device reachable · live updates reconnecting", js)
-        self.assertIn("PIN required", js)
-        css = root.joinpath("data", "assets", "app.css").read_text()
-        self.assertNotIn(".topbar .icon-button { display: none; }", css)
-        self.assertIn(".topbar .icon-button { display: inline-flex", css)
+        self.assertIn('id="liveBox"', html)
+        live = js[js.index("function liveState()"):js.index("function renderLive()")]
+        for label in ("'No network'", "'PIN required'", "'Offline'", "'Live'",
+                      "Live updates reconnecting", "Stale ·"):
+            self.assertIn(label, live)
+        self.assertIn("state.inverter.telemetry_valid === false", live)
+        self.assertLess(live.index("Stale ·"), live.index("'Live'"))
+        self.assertIn("state.lastDeviceAt = Date.now()", js)
 
     def test_dashboard_websocket_respects_measurement_availability(self):
         root = Path(__file__).parents[1]
         js = root.joinpath("data", "assets", "app.js").read_text()
-        self.assertIn("const solarAvailable = has(data.solar_voltage) && has(data.solar_current)", js)
-        self.assertIn("power_available: solarAvailable", js)
-        self.assertIn("percentage_available: has(data.load_percentage)", js)
-        self.assertIn("Current not measured", js)
-        self.assertNotIn("if (showLog)", js)
+        handler = js[js.index("function onDeviceSocket"):js.index("function notice(")]
+        # Solar and load only come from REST, which carries availability flags.
+        self.assertNotIn("state.solar", handler)
+        self.assertNotIn("state.load", handler)
+        self.assertIn("solar.power_available && isNum(solar.power_kw)", js)
+        self.assertIn("load.power_available && isNum(load.power_kw)", js)
+        self.assertIn("load.percentage_available && isNum(load.percentage)", js)
+        self.assertIn("Not measured", js)
 
+
+    def test_ac_protection_waits_for_an_input_that_can_reach_the_trip_point(self):
+        root = Path(__file__).parents[1]
+        runtime = root.joinpath("src", "app_runtime.c").read_text()
+        body = runtime[runtime.index("void check_protections(void)\n{"):]
+        gate = body.index("protection_range_covers(PROT_QUANTITY_AC_VOLTAGE")
+        self.assertIn("adc_manager_ac_full_scale_v()", body[gate:gate + 200])
+        self.assertLess(gate, body.index("protection_update(\n                PROT_QUANTITY_AC_VOLTAGE"))
+
+    def test_emergency_disable_records_the_cause_it_was_given(self):
+        root = Path(__file__).parents[1]
+        runtime = root.joinpath("src", "app_runtime.c").read_text()
+        start = runtime.index("const char *reason)\n{\n    ESP_LOGE(INV_TAG, \"Emergency output disable")
+        body = runtime[start:runtime.index("void inverter_power_on(void)", start)]
+        self.assertIn("fault_log_add(FAULT_SEV_CRITICAL, source, value,", body)
+        self.assertNotIn("ERR_BATTERY_VOLTAGE", body)
+        handler = root.joinpath("src", "events", "protection_handler.c").read_text()
+        for source in ("BATTERY", "TEMPERATURE", "CURRENT", "AC_VOLTAGE"):
+            self.assertIn("inverter_emergency_disable(FAULT_SRC_PROTECTION_%s," % source, handler)
+
+    def test_remote_changes_need_working_security_and_a_changed_pin(self):
+        root = Path(__file__).parents[1]
+        api = root.joinpath("src", "server", "json", "json_api_server.c").read_text()
+        start = api.index("esp_err_t json_api_require_pin(httpd_req_t *req)")
+        gate = api[start:api.index("static esp_err_t register_uri_group", start)]
+        self.assertLess(gate.index("!security_is_ready()"), gate.index("!sys_state.security.enabled"))
+        self.assertLess(gate.index("!security_verify_pin(pin)"), gate.index("security_pin_change_required()"))
+        for path in root.joinpath("src", "server", "json").glob("*.c"):
+            source = path.read_text()
+            handlers = re.findall(r"\.method\s*=\s*HTTP_POST,\s*\.handler\s*=\s*(\w+)", source)
+            for name in handlers:
+                begin = source.index("static esp_err_t %s(" % name)
+                self.assertIn("json_api_require_pin",
+                              source[begin:source.index("\n}\n", begin)], name)
+        security = root.joinpath("src", "security", "security.c").read_text()
+        self.assertIn("persist_pin(new_pin, is_default)", security)
+        self.assertIn("force_change != 0U || holds_default", security)
+        # A startup failure must not overwrite the saved "security on" setting.
+        main = root.joinpath("src", "main.c").read_text()
+        self.assertNotRegex(main, r"security\.enabled\s*=\s*false")
+        panel = root.joinpath("src", "app_input.c").read_text()
+        self.assertNotIn("if (sys_state.security.enabled)", panel)
 
     def test_view_settings_uses_correct_runtime_types_and_numbers_entries(self):
         root = Path(__file__).parents[1]
