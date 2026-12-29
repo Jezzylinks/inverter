@@ -771,6 +771,7 @@
         if (m.ok) {
           state.socketRetry = 0; /* reset only once the session is usable */
           state.socketOk = true;
+          state.lastDeviceAt = Date.now(); /* stale if nothing follows */
           startSocketHeartbeat(sock);
           send({ cmd: 'subscribe' }, sock);
           send({ cmd: 'get_status' }, sock);
