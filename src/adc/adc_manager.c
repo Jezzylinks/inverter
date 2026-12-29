@@ -18,6 +18,7 @@
 #include "battery/battery_estimator.h"
 #include "battery/battery_filter.h"
 #include "cloud/cloud_reporting.h"
+#include "events/fault_log.h"
 #include "events/protection_handler.h"
 #include "lcd/lcd_writer.h"
 #include "server/websocket/websocket_server.h"
@@ -86,7 +87,8 @@ typedef struct
 
 extern battery_estimator_t bat_estimate;
 extern void check_protections(void);
-extern void inverter_emergency_disable(const char *reason);
+extern void inverter_emergency_disable(fault_source_t source, float value,
+                                       const char *reason);
 extern const char *get_error_string(uint32_t flags);
 
 static bool s_factory_calibration;
@@ -165,6 +167,11 @@ float adc_manager_battery_saturation_v(float nominal_voltage)
         (nominal_voltage < 11.0f ? 12.0f : nominal_voltage) / 12.0f;
     return map_adc_to_full_range(ADC_MEASURED_MAX * ADC_SATURATION_FRACTION) *
            BATTERY_VOLTAGE_DIVIDER_RATIO * multiplier;
+}
+
+float adc_manager_ac_full_scale_v(void)
+{
+    return map_adc_to_full_range(ADC_MEASURED_MAX) * AC_VOLTAGE_DIVIDER_RATIO;
 }
 
 static float selected_battery_voltage_multiplier(void)
@@ -667,7 +674,9 @@ static void adc_task_body(void)
                  sys_state.inverter.inverter_state == INVERTER_STARTING))
             {
                 telemetry_shutdown_latched = true;
-                inverter_emergency_disable("required ADC telemetry invalid or stale");
+                inverter_emergency_disable(
+                    FAULT_SRC_OTHER, 0.0f,
+                    "required ADC telemetry invalid or stale");
             }
             /* Log the transition once, not on every 20 ms cycle. */
             if (readiness_reported && !telemetry_lost)

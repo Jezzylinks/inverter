@@ -358,12 +358,12 @@ static __attribute__((noinline)) void app_wifi_run_scan(void)
         {
             lcd_show_wifi_scan_failed();
         }
-        else
+        else if (last_count == 0U)
         {
-            /* Natural completion and ENTER cancellation both expose the latest
-             * valid result set and reset selection to the first network. */
-            lcd_show_wifi_scan(last_count, ssids, rssi, channel, authmode, 0U, 0U);
+            lcd_show_wifi_scan(0U, ssids, rssi, channel, authmode, 0U, 0U);
         }
+        /* Otherwise the live list already shows the latest results. Leave it
+         * alone so the cursor stays on the highlighted network. */
     }
     /* Also when another screen is showing, so that returning to the list
      * never finds a spinner for a scan that has already ended. */
@@ -1830,7 +1830,7 @@ static void app_services_show_ota_lcd_impl(const app_ota_status_t *status,
     if (status->state == APP_OTA_IDLE)
     {
         char version_line[LCD_LINE_SIZE];
-        snprintf(version_line, sizeof(version_line), "VERSION %.12s",
+        snprintf(version_line, sizeof(version_line), "VER %.12s",
                  status->installed_version);
         LCD_LOCK();
         sys_state.menu_state = MENU_OTA;

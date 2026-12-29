@@ -125,6 +125,17 @@ bool protection_init(void)
     return true;
 }
 
+bool protection_range_covers(protection_quantity_t q, float full_scale)
+{
+    if (q >= PROT_QUANTITY_COUNT || s_mutex == NULL) {
+        return false;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const bool covers = full_scale > s_thresholds[q].fault_high;
+    xSemaphoreGive(s_mutex);
+    return covers;
+}
+
 bool protection_set_thresholds(protection_quantity_t q, const protection_thresholds_t *t)
 {
     if (q >= PROT_QUANTITY_COUNT || !thresholds_valid(t)) {
@@ -366,9 +377,9 @@ protection_action_t protection_update(protection_quantity_t q,
     {
         /* check_protections() clears the flags before every pass, so a fault
          * that persists must be reported again or it vanishes after one cycle.
-         * AC voltage is excluded on purpose: its ADC scaling cannot produce
-         * mains voltages yet, so its under-voltage fault is always latched and
-         * re-asserting it would block the inverter permanently. */
+         * AC voltage is excluded on purpose: it is the grid input, and a
+         * latched grid fault must not block the inverter permanently. It is
+         * only evaluated at all once protection_range_covers() is true. */
         protection_update_error_flags(q, next, value);
     }
 

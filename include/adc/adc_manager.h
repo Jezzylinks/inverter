@@ -95,6 +95,8 @@ esp_err_t adc_manager_get_snapshot(adc_manager_snapshot_t *out);
 
 /** Return the compile-time-selected driver without exposing driver APIs. */
 adc_manager_mode_t adc_manager_get_mode(void);
+/** Highest AC voltage the current input scaling is able to report. */
+float adc_manager_ac_full_scale_v(void);
 /** Copy the current driver state and acquisition health counters. */
 esp_err_t adc_manager_get_driver_status(adc_driver_status_t *out);
 /** Copy the latest quality metadata for one application ADC channel. */

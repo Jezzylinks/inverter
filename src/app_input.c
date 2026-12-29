@@ -578,10 +578,11 @@ static void app_input_show_web_server_status(void)
     /* Compact labels keep all three listeners and the active IP visible on
      * a 16x2 display: H=HTTP, T=HTTPS/TLS, W=WebSocket. */
     snprintf(line1, sizeof(line1), "H:%s T:%s W:%s",
-             services.http_running ? "ON" : "OFF",
-             services.https_running ? "ON" : "OFF",
-             services.websocket_running ? "ON" : "OFF");
-    snprintf(line2, sizeof(line2), "IP:%s", ip);
+             services.http_running ? "ON" : "--",
+             services.https_running ? "ON" : "--",
+             services.websocket_running ? "ON" : "--");
+    /* A full IPv4 address needs 15 columns, so it gets no prefix. */
+    snprintf(line2, sizeof(line2), "%s", ip);
     lcd_show_menu(line1, line2);
 #endif
 }
@@ -828,7 +829,7 @@ static void handle_ota_menu_action(uint8_t selection)
             break;
         }
 
-        if (sys_state.security.enabled)
+        if (sys_state.security.enabled && security_is_ready())
         {
             begin_ota_auth(selection);
         }
@@ -1587,7 +1588,7 @@ void handle_enter_menu_button_event(button_event_info_t *event_info,
                 (uint32_t)(esp_timer_get_time() / 1000LL);
             const bool pending_auth_fresh = s_ota_pending_apply_authorized &&
                 (uint32_t)(auth_now_ms - s_ota_pending_apply_authorized_at_ms) <= 30000U;
-            if (sys_state.security.enabled && !pending_auth_fresh)
+            if (sys_state.security.enabled && security_is_ready() && !pending_auth_fresh)
             {
                 s_ota_pending_apply_authorized = false;
                 s_ota_pending_apply_authorized_at_ms = 0U;
@@ -1629,7 +1630,7 @@ void handle_enter_menu_button_event(button_event_info_t *event_info,
 
         if (ota_view == LCD_OTA_VIEW_AVAILABLE)
         {
-            if (sys_state.security.enabled)
+            if (sys_state.security.enabled && security_is_ready())
             {
                 begin_ota_auth(1U);
             }

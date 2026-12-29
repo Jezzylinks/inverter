@@ -72,6 +72,9 @@ extern "C"
     bool security_is_locked_out_for_scope(security_lockout_scope_t scope);
     int64_t security_lockout_remaining_ms_for_scope(security_lockout_scope_t scope);
 
+    /** False if security_init() failed, so no PIN can be checked. */
+    bool security_is_ready(void);
+
     /** True if the PIN is still the factory default and must be changed. */
     bool security_pin_change_required(void);
 

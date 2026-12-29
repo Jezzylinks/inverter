@@ -1172,7 +1172,8 @@ void toggle_display();
 // Function prototypes
 void inverter_power_on(void);
 void shutdown_inverter(void);
-void inverter_emergency_disable(const char *reason);
+void inverter_emergency_disable(fault_source_t source, float value,
+                                const char *reason);
 static void post_inverter_power_event(bool powered_on);
 static void post_inverter_fault_event(void);
 static void post_inverter_success_event(void);
@@ -3267,10 +3268,28 @@ void check_protections(void)
             sys_state.inverter.battery.voltage,
             now_ms);
 
-        protection_update(
-            PROT_QUANTITY_AC_VOLTAGE,
-            sys_state.inverter.over_under_voltage,
-            now_ms);
+        /* The AC input cannot be judged until its scaling can express the
+         * trip window. Judging it anyway reads as a permanent under-voltage
+         * and shut the output down after every boot. */
+        if (protection_range_covers(PROT_QUANTITY_AC_VOLTAGE,
+                                    adc_manager_ac_full_scale_v()))
+        {
+            protection_update(
+                PROT_QUANTITY_AC_VOLTAGE,
+                sys_state.inverter.over_under_voltage,
+                now_ms);
+        }
+        else
+        {
+            static bool ac_skip_reported = false;
+            if (!ac_skip_reported)
+            {
+                ac_skip_reported = true;
+                ESP_LOGW("PROTECTION", "AC voltage protection inactive: input full scale "
+                                       "%.1f V cannot reach the trip thresholds",
+                         adc_manager_ac_full_scale_v());
+            }
+        }
 
         protection_update(
             PROT_QUANTITY_OUTPUT_CURRENT,
@@ -3950,7 +3969,8 @@ static void post_factory_reset_event(bool success)
     system_event_post(&evt);
 }
 
-void inverter_emergency_disable(const char *reason)
+void inverter_emergency_disable(fault_source_t source, float value,
+                                const char *reason)
 {
     ESP_LOGE(INV_TAG, "Emergency output disable: %s", reason ? reason : "unknown");
     inverter_set_current_limit(0.0f);
@@ -3964,10 +3984,11 @@ void inverter_emergency_disable(const char *reason)
     sys_state.output_enabled = false;
     sys_state.inverter.inverter_active = false;
     sys_state.inverter.inverter_state = INVERTER_FAULT;
-    sys_state.error.error_flags |= ERR_SYSTEM_FAILURE | ERR_BATTERY_VOLTAGE;
+    /* Only the generic flag here: the protection engine already raised the
+     * flag that belongs to the quantity which tripped. */
+    sys_state.error.error_flags |= ERR_SYSTEM_FAILURE;
     led_set_inverter_active(false);
-    fault_log_add(FAULT_SEV_CRITICAL, FAULT_SRC_PROTECTION_BATTERY,
-                  sys_state.inverter.battery.voltage,
+    fault_log_add(FAULT_SEV_CRITICAL, source, value,
                   reason ? reason : "Emergency output disable");
     system_diagnostics_record_fault(
         (uint32_t)sys_state.error.error_flags,

@@ -33,6 +33,7 @@ static const char *api_status_line(int status_code)
     case 202: return "202 Accepted";
     case 400: return "400 Bad Request";
     case 401: return "401 Unauthorized";
+    case 403: return "403 Forbidden";
     case 404: return "404 Not Found";
     case 405: return "405 Method Not Allowed";
     case 500: return "500 Internal Server Error";
@@ -95,23 +96,39 @@ esp_err_t json_api_receive_json(httpd_req_t *req, cJSON **json)
 
 /* A rejected request has already been answered, so the caller must stop.
  * ESP_ERR_INVALID_STATE says so; a failed send says close the connection. */
-static esp_err_t json_api_reject(httpd_req_t *req, const char *message)
+static esp_err_t json_api_refuse(httpd_req_t *req, int status,
+                                 const char *message)
 {
     cJSON *error = cJSON_CreateObject();
     cJSON_AddStringToObject(error, "error", message);
-    return json_api_send(req, error, 401) == ESP_OK ? ESP_ERR_INVALID_STATE
+    return json_api_send(req, error, status) == ESP_OK ? ESP_ERR_INVALID_STATE
                                                     : ESP_FAIL;
+}
+
+static esp_err_t json_api_reject(httpd_req_t *req, const char *message)
+{
+    return json_api_refuse(req, 401, message);
 }
 
 esp_err_t json_api_auth_result(esp_err_t auth_err)
 {
-    /* Keep the connection open when the 401 was delivered. */
+    /* Keep the connection open when the refusal was delivered. */
     return auth_err == ESP_ERR_INVALID_STATE ? ESP_OK : auth_err;
 }
 
 esp_err_t json_api_require_pin(httpd_req_t *req)
 {
-    if (!req || !sys_state.security.enabled || req->method == HTTP_OPTIONS) {
+    if (!req || req->method == HTTP_OPTIONS) {
+        return ESP_OK;
+    }
+    const bool changes_state = req->method == HTTP_POST;
+    /* A failed security start switches the panel lock off so the unit stays
+     * usable locally; that must not open remote control. */
+    if (changes_state && !security_is_ready()) {
+        return json_api_refuse(req, 403,
+                               "Security unavailable; remote control is disabled");
+    }
+    if (!sys_state.security.enabled) {
         return ESP_OK;
     }
     const size_t header_len = httpd_req_get_hdr_value_len(req, "X-Inverter-PIN");
@@ -132,6 +149,11 @@ esp_err_t json_api_require_pin(httpd_req_t *req)
     }
     if (!security_verify_pin(pin)) {
         return json_api_reject(req, "Unauthorized");
+    }
+    /* Checked after the PIN so strangers cannot probe for the default. */
+    if (changes_state && security_pin_change_required()) {
+        return json_api_refuse(req, 403,
+                               "Change the default PIN on the inverter panel first");
     }
     return ESP_OK;
 }

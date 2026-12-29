@@ -103,6 +103,10 @@ extern "C"
      * lets an installer tune limits) - takes the internal mutex. */
     bool protection_set_thresholds(protection_quantity_t q, const protection_thresholds_t *thresholds);
 
+    /* True if a sensor whose highest reading is full_scale can reach the
+     * high trip point of q, i.e. its readings can be judged against it. */
+    bool protection_range_covers(protection_quantity_t q, float full_scale);
+
     /* Feed a fresh reading for one quantity and get back the action the
      * caller should take. This both updates internal stage and returns
      * the delta-action (e.g. PROT_ACTION_SHUTDOWN only fires once, on the
